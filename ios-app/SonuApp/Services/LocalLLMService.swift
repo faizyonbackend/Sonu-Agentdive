@@ -16,7 +16,7 @@ actor OfflineLLMActor {
     }
 
     func complete(prompt: String) async -> String {
-        let formatted = bot.preprocess(prompt, [], .none)
+        let formatted = bot.preprocess(prompt, [])
         return await bot.getCompletion(from: formatted)
     }
 }
