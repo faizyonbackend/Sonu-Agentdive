@@ -1,0 +1,33 @@
+name: Sonu
+options:
+  bundleIdPrefix: com.sonu.agent
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+
+packages:
+  LLM:
+    url: https://github.com/eastriverlee/LLM.swift.git
+    branch: main
+
+targets:
+  Sonu:
+    type: application
+    platform: iOS
+    sources:
+      - path: SonuApp
+    dependencies:
+      - package: LLM
+        product: LLM
+    settings:
+      base:
+        PRODUCT_NAME: Sonu
+        PRODUCT_BUNDLE_IDENTIFIER: com.sonu.agent.app
+        INFOPLIST_FILE: SonuApp/Info.plist
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGNING_IDENTITY: ""

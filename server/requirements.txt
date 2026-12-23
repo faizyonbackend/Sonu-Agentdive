@@ -1,0 +1,12 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+httpx==0.28.1
+pydantic==2.10.4
+pydantic-settings==2.7.1
+pillow==11.0.0
+python-multipart==0.0.20
+# Optional PC-side Hindi/Hinglish STT (works on CPU with int8):
+faster-whisper==1.1.1
+# iOS 17-26 tunnel + WDA bridge on Windows:
+pymobiledevice3>=4.14.0
+pytest==8.3.4
