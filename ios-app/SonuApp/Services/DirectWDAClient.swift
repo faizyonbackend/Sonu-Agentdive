@@ -113,11 +113,19 @@ final class DirectWDAClient {
         let sid = try await ensureSession(baseURL: baseURL)
         guard let url = makeURL(baseURL, "/session/\(sid)/actions") else { return }
         let d = direction.lowercased()
-        let (x1, y1, x2, y2): (Int, Int, Int, Int) = switch d {
-        case "up": (195, 240, 195, 620)
-        case "left": (320, 422, 70, 422)
-        case "right": (70, 422, 320, 422)
-        default: (195, 620, 195, 240)
+        let x1: Int
+        let y1: Int
+        let x2: Int
+        let y2: Int
+        switch d {
+        case "up":
+            (x1, y1, x2, y2) = (195, 240, 195, 620)
+        case "left":
+            (x1, y1, x2, y2) = (320, 422, 70, 422)
+        case "right":
+            (x1, y1, x2, y2) = (70, 422, 320, 422)
+        default:
+            (x1, y1, x2, y2) = (195, 620, 195, 240)
         }
         let payload: [String: Any] = [
             "actions": [[

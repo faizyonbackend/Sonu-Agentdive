@@ -1,6 +1,26 @@
 import Foundation
 import LLM
 
+actor OfflineLLMActor {
+    private let bot: LLM
+
+    init(modelURL: URL, systemPrompt: String) throws {
+        guard let loaded = LLM(from: modelURL, template: .chatML(systemPrompt)) else {
+            throw NSError(
+                domain: "SonuLLM",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Could not load GGUF model. Try re-downloading."]
+            )
+        }
+        self.bot = loaded
+    }
+
+    func complete(prompt: String) async -> String {
+        let formatted = bot.preprocess(prompt, [], .none)
+        return await bot.getCompletion(from: formatted)
+    }
+}
+
 @MainActor
 final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDelegate {
     @Published var isModelDownloaded = false
@@ -13,7 +33,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     static let defaultModelURLString =
         "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
 
-    private var bot: LLM?
+    private var llmActor: OfflineLLMActor?
     private var downloadTask: URLSessionDownloadTask?
     private lazy var downloadSession: URLSession = {
         URLSession(configuration: .default, delegate: self, delegateQueue: .main)
@@ -68,13 +88,13 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             try FileManager.default.removeItem(at: localModelURL)
         }
         try FileManager.default.copyItem(at: pickedURL, to: localModelURL)
-        bot = nil
+        llmActor = nil
         isModelLoaded = false
         refreshModelPresence()
     }
 
-    func ensureLoaded() async throws -> LLM {
-        if let existing = bot {
+    private func ensureLoaded() async throws -> OfflineLLMActor {
+        if let existing = llmActor {
             return existing
         }
         guard FileManager.default.fileExists(atPath: localModelURL.path) else {
@@ -86,26 +106,18 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         }
         modelStatusText = "Loading Qwen 1.5B on A15 GPU..."
         let url = localModelURL
-        let loaded: LLM? = await Task.detached(priority: .userInitiated) {
-            LLM(from: url, template: .chatML(Self.offlineSystemPrompt))
+        let created = try await Task.detached(priority: .userInitiated) {
+            try OfflineLLMActor(modelURL: url, systemPrompt: Self.offlineSystemPrompt)
         }.value
 
-        guard let loaded else {
-            modelStatusText = "Failed to initialize GGUF model."
-            throw NSError(
-                domain: "SonuLLM",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Could not load GGUF model. Try re-downloading."]
-            )
-        }
-        self.bot = loaded
+        self.llmActor = created
         self.isModelLoaded = true
         self.modelStatusText = "On-Device Model Ready (100% Offline)"
-        return loaded
+        return created
     }
 
     func planOfflineAction(command: String, ocrText: String = "") async throws -> OfflinePlan {
-        let llm = try await ensureLoaded()
+        let actor = try await ensureLoaded()
         let contextPart = ocrText.isEmpty ? "" : "\nScreen OCR Text:\n\(ocrText.prefix(1200))\n"
         let prompt = """
         User Command: \(command)
@@ -113,8 +125,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         Return ONLY valid JSON:
         {"action":"chat|whatsapp|call|sms|youtube|maps|safari|settings|shortcut","target":"phone number, shortcut name, or URL","query":"search query if youtube/maps/safari","message":"message text if whatsapp/sms","reply_hindi":"friendly 1-2 sentence reply in Hindi Devanagari"}
         """
-        let formatted = llm.preprocess(prompt, [])
-        let raw = await llm.getCompletion(from: formatted)
+        let raw = await actor.complete(prompt: prompt)
         if let data = Self.extractJSONData(from: raw),
            let plan = try? JSONDecoder().decode(OfflinePlan.self, from: data) {
             return plan
@@ -124,7 +135,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     }
 
     func planWDAStep(goal: String, screenSummary: String, history: [String]) async throws -> WDAPlan {
-        let llm = try await ensureLoaded()
+        let actor = try await ensureLoaded()
         let hist = history.isEmpty ? "(none)" : history.suffix(5).joined(separator: "\n")
         let prompt = """
         You are Sonu (सोनू) controlling an iPhone screen.
@@ -137,8 +148,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         Return ONLY valid JSON:
         {"action":"open_app|tap|type|scroll|home|wait|done","app":"whatsapp|youtube|safari|settings|messages|phone|camera|photos|maps|clock|notes|spotify|instagram","element_index":0,"x":null,"y":null,"text":"text","press_enter":false,"direction":"down|up|left|right","reply_hindi":"short Hindi reply"}
         """
-        let formatted = llm.preprocess(prompt, [])
-        let raw = await llm.getCompletion(from: formatted)
+        let raw = await actor.complete(prompt: prompt)
         if let data = Self.extractJSONData(from: raw),
            let plan = try? JSONDecoder().decode(WDAPlan.self, from: data) {
             return plan
@@ -155,7 +165,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
 
     private static func extractJSONData(from text: String) -> Data? {
         guard let start = text.firstIndex(of: "{"),
-              let end = text.lastIndex(of: "}") ,
+              let end = text.lastIndex(of: "}"),
               start <= end else {
             return nil
         }
