@@ -25,6 +25,11 @@ struct SettingsView: View {
                         Button("Download Qwen 2.5 1.5B (~986 MB)") {
                             vm.localLLM.startDownload()
                         }
+                    } else if vm.localLLM.isModelDownloaded {
+                        Button("Delete Offline Model", role: .destructive) {
+                            vm.localLLM.deleteModel()
+                            Task { await vm.refreshStatus() }
+                        }
                     }
                 }
 

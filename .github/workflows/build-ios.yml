@@ -1,4 +1,4 @@
-name: Build Sonu & WDA Unsigned IPAs
+name: Test & Build Sonu IPA
 
 concurrency:
   group: build-ios
@@ -13,7 +13,7 @@ on:
       - ".github/workflows/build-ios.yml"
 
 jobs:
-  build-sonu:
+  test-sonu:
     runs-on: macos-15-intel
 
     steps:
@@ -22,9 +22,7 @@ jobs:
 
       - name: Install XcodeGen (prebuilt)
         run: |
-          if command -v xcodegen >/dev/null 2>&1; then
-            echo "XcodeGen already installed: $(which xcodegen)"
-          else
+          if ! command -v xcodegen >/dev/null 2>&1; then
             curl -sL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
             unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
             XCODEGEN_DIR=$(dirname "$(dirname "$(find /tmp/xcodegen_pkg -name xcodegen -type f | head -n 1)")")
@@ -36,6 +34,47 @@ jobs:
             fi
           fi
           xcodegen --version
+
+      - name: Download small CI test GGUF for multi-turn simulator inference test
+        run: |
+          curl -sL "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf" -o /tmp/sonu_ci_test.gguf
+          ls -lh /tmp/sonu_ci_test.gguf
+
+      - name: Run SonuTests on iOS Simulator (IntentRouter + Real 3-Turn GGUF Inference)
+        run: |
+          cd ios-app
+          xcodegen generate
+          SIM_ID=$(xcrun simctl list devices available | grep -E "iPhone " | head -n 1 | grep -oE "[A-F0-9-]{36}")
+          echo "Using Simulator ID: $SIM_ID"
+          xcodebuild test \
+            -project Sonu.xcodeproj \
+            -scheme Sonu \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+  build-sonu:
+    needs: test-sonu
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen (prebuilt)
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -sL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
+            XCODEGEN_DIR=$(dirname "$(dirname "$(find /tmp/xcodegen_pkg -name xcodegen -type f | head -n 1)")")
+            sudo mkdir -p /usr/local/bin /usr/local/share
+            sudo cp -f "$XCODEGEN_DIR/bin/xcodegen" /usr/local/bin/xcodegen
+            sudo chmod +x /usr/local/bin/xcodegen
+            if [ -d "$XCODEGEN_DIR/share/xcodegen" ]; then
+              sudo cp -R "$XCODEGEN_DIR/share/xcodegen" /usr/local/share/xcodegen
+            fi
+          fi
 
       - name: Generate Sonu Xcode project & build unsigned IPA
         run: |

@@ -23,13 +23,13 @@ final class SonuViewModel: ObservableObject {
     @Published var activeGoal = ""
     @Published var taskStatus = "idle"
     @Published var steps: [AgentStep] = []
-    @Published var sonuReply = "नमस्ते! मैं सोनू हूँ — 100% ऑफलाइन iPhone एजेंट। बताइए क्या करना है?"
+    @Published var sonuReply = "नमस्ते! मैं सोनू हूँ। नीचे बोलें या लिखें (जैसे: 'WhatsApp kholo' या कोई सवाल पूछें)।"
     @Published var currentTaskId: String?
     @Published var isRunning = false
     @Published var waitingConfirmation = false
     @Published var serverConnected = false
     @Published var wdaConnected = false
-    @Published var statusMessage = "100% Offline Ready"
+    @Published var statusMessage = "Checking..."
     @Published var pendingOCRText = ""
 
     let speech = SpeechService()
@@ -61,8 +61,8 @@ final class SonuViewModel: ObservableObject {
             serverConnected = localLLM.isModelDownloaded
             wdaConnected = true
             statusMessage = localLLM.isModelDownloaded
-                ? "Offline AI Ready (iPhone 13 A15)"
-                : "Download Qwen 1.5B (~986 MB) once"
+                ? "Offline AI + Phone Actions Ready"
+                : "Phone Actions Ready (Download Qwen 1.5B for AI Chat)"
 
         case .onDeviceWDA:
             let wdaOK = await directWDA.checkReachable(baseURL: wdaURL)
@@ -70,7 +70,7 @@ final class SonuViewModel: ObservableObject {
             wdaConnected = wdaOK
             statusMessage = wdaOK
                 ? "iPhone AI + Skydive WDA Ready"
-                : "iPhone AI OK, WDA not found at \(wdaURL)"
+                : "WDA not found at \(wdaURL)"
 
         case .pcServer:
             do {
@@ -108,14 +108,16 @@ final class SonuViewModel: ObservableObject {
 
     func toggleVoice() async {
         if speech.isListening {
-            let result = speech.stopListening(mode: speechMode)
+            let result = await speech.finishListening(mode: speechMode)
             if speechMode == .pcWhisper && brainMode == .pcServer, let audioURL = result.audioURL {
                 await sendAudioToPC(audioURL: audioURL)
             } else if !result.transcript.isEmpty {
                 commandInput = result.transcript
                 await runCommand(result.transcript)
+            } else if !speech.lastError.isEmpty {
+                sonuReply = speech.lastError
             } else {
-                sonuReply = "आवाज़ साफ़ नहीं आई, कृपया दोबारा बोलें।"
+                sonuReply = "आवाज़ साफ़ सुनाई नहीं दी — माइक दबाकर स्पष्ट बोलें या Hinglish मोड ट्राई करें।"
             }
         } else {
             await speech.startListening(mode: speechMode)
@@ -128,6 +130,7 @@ final class SonuViewModel: ObservableObject {
 
         pollTask?.cancel()
         onDeviceTask?.cancel()
+        await localLLM.cancelActiveGeneration()
         speech.stopSpeaking()
         activeGoal = trimmed
         steps = []
@@ -146,13 +149,13 @@ final class SonuViewModel: ObservableObject {
     }
 
     private func runOnDeviceOffline(command: String) async {
-        sonuReply = "सोनू (ऑफलाइन) सोच रहा है..."
+        sonuReply = "सोनू काम कर रहा है..."
         onDeviceTask = Task {
             do {
                 let plan = try await localLLM.planOfflineAction(command: command, ocrText: pendingOCRText)
                 pendingOCRText = ""
                 let detail = await OfflineActionExecutor.execute(plan)
-                let reply = (plan.replyHindi?.isEmpty == false) ? plan.replyHindi! : "काम पूरा हो गया।"
+                let reply = plan.replyHindi ?? detail
                 self.steps = [
                     AgentStep(
                         step: 1,
@@ -170,13 +173,13 @@ final class SonuViewModel: ObservableObject {
             } catch {
                 self.isRunning = false
                 self.taskStatus = "error"
-                self.sonuReply = error.localizedDescription
+                self.sonuReply = "त्रुटि: \(error.localizedDescription)"
             }
         }
     }
 
     private func runOnDeviceWDA(goal: String) async {
-        sonuReply = "iPhone A15 पर Skydive शुरू हो रहा है..."
+        sonuReply = "Skydive शुरू हो रहा है..."
         onDeviceTask = Task {
             var history: [String] = []
             do {
@@ -319,6 +322,7 @@ final class SonuViewModel: ObservableObject {
     func stopNow() async {
         pollTask?.cancel()
         onDeviceTask?.cancel()
+        await localLLM.cancelActiveGeneration()
         speech.stopSpeaking()
         isRunning = false
         waitingConfirmation = false

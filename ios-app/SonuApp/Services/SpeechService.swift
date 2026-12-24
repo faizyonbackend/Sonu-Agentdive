@@ -7,10 +7,12 @@ final class SpeechService: NSObject, ObservableObject {
     @Published var isListening = false
     @Published var liveTranscript = ""
     @Published var lastError = ""
+    @Published var audioLevel: Float = 0
 
     private let audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var gotFinalResult = false
     private var audioRecorder: AVAudioRecorder?
     private var recordedFileURL: URL?
 
@@ -40,16 +42,22 @@ final class SpeechService: NSObject, ObservableObject {
         stopSpeaking()
         lastError = ""
         liveTranscript = ""
+        gotFinalResult = false
+        audioLevel = 0
 
         let ok = await requestPermissions()
         guard ok else {
-            lastError = "माइक्रोफ़ोन और स्पीच परमिशन सेटिंग्स में ऑन करें।"
+            lastError = "Settings में Microphone और Speech Recognition परमिशन ऑन करें।"
             return
         }
 
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .duckOthers])
+            try session.setCategory(
+                .playAndRecord,
+                mode: .default,
+                options: [.defaultToSpeaker, .allowBluetooth, .duckOthers]
+            )
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
             lastError = "Audio session error: \(error.localizedDescription)"
@@ -63,16 +71,34 @@ final class SpeechService: NSObject, ObservableObject {
         }
     }
 
-    func stopListening(mode: SpeechInputMode) -> (transcript: String, audioURL: URL?) {
+    func finishListening(mode: SpeechInputMode) async -> (transcript: String, audioURL: URL?) {
         isListening = false
+        audioLevel = 0
+
         if mode == .pcWhisper {
             audioRecorder?.stop()
             audioRecorder = nil
             return ("", recordedFileURL)
-        } else {
-            stopAppleSpeechEngine()
-            return (liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines), nil)
         }
+
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+
+        // Wait up to 650ms for final speech words to settle before reading transcript
+        for _ in 0..<13 {
+            if gotFinalResult { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        let finalText = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        recognitionTask?.finish()
+        recognitionTask = nil
+        recognitionRequest = nil
+
+        return (finalText, nil)
     }
 
     func speakHindi(_ text: String) {
@@ -92,9 +118,9 @@ final class SpeechService: NSObject, ObservableObject {
         }
 
         let utterance = AVSpeechUtterance(string: clean)
-        utterance.voice = AVSpeechSynthesisVoice(language: "hi-IN")
+        utterance.voice = AVSpeechSynthesisVoice(language: "hi-IN") ?? AVSpeechSynthesisVoice(language: "en-IN")
         utterance.rate = 0.50
-        utterance.pitchMultiplier = 1.02
+        utterance.pitchMultiplier = 1.0
         synthesizer.speak(utterance)
     }
 
@@ -105,26 +131,36 @@ final class SpeechService: NSObject, ObservableObject {
     }
 
     private func startAppleSpeechRecognition(localeId: String) {
-        stopAppleSpeechEngine()
+        cleanupAppleSpeechEngine()
 
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId)),
-              recognizer.isAvailable else {
-            lastError = "Speech recognizer (\(localeId)) उपलब्ध नहीं है।"
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId))
+                ?? SFSpeechRecognizer(locale: Locale(identifier: "en-IN")) else {
+            lastError = "Speech recognizer (\(localeId)) इस डिवाइस पर उपलब्ध नहीं है।"
+            return
+        }
+
+        guard recognizer.isAvailable else {
+            lastError = "Speech service अभी उपलब्ध नहीं है (Dictation चेक करें)।"
             return
         }
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
+        request.taskHint = .dictation
+        // Do NOT force requiresOnDeviceRecognition = true; iOS automatically runs on-device when cached,
+        // and forcing it causes silent failures if offline Hindi dictation pack isn't downloaded yet.
+        request.requiresOnDeviceRecognition = false
         self.recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
             request.append(buffer)
+            let level = Self.computeRMS(buffer: buffer)
+            Task { @MainActor [weak self] in
+                self?.audioLevel = level
+            }
         }
 
         audioEngine.prepare()
@@ -133,7 +169,7 @@ final class SpeechService: NSObject, ObservableObject {
             isListening = true
         } catch {
             lastError = "Mic start failed: \(error.localizedDescription)"
-            stopAppleSpeechEngine()
+            cleanupAppleSpeechEngine()
             return
         }
 
@@ -141,17 +177,28 @@ final class SpeechService: NSObject, ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let result {
-                    self.liveTranscript = result.bestTranscription.formattedString
+                    let text = result.bestTranscription.formattedString
+                    if !text.isEmpty {
+                        self.liveTranscript = text
+                    }
+                    if result.isFinal {
+                        self.gotFinalResult = true
+                    }
                 }
-                if error != nil && self.isListening {
-                    self.stopAppleSpeechEngine()
-                    self.isListening = false
+                if let error {
+                    // Ignore harmless cancellation error after user stops
+                    if self.isListening {
+                        self.lastError = "Speech error: \(error.localizedDescription)"
+                        self.cleanupAppleSpeechEngine()
+                        self.isListening = false
+                    }
+                    self.gotFinalResult = true
                 }
             }
         }
     }
 
-    private func stopAppleSpeechEngine() {
+    private func cleanupAppleSpeechEngine() {
         if audioEngine.isRunning {
             audioEngine.stop()
         }
@@ -160,6 +207,19 @@ final class SpeechService: NSObject, ObservableObject {
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
+    }
+
+    private nonisolated static func computeRMS(buffer: AVAudioPCMBuffer) -> Float {
+        guard let channelData = buffer.floatChannelData?[0] else { return 0 }
+        let frameLength = Int(buffer.frameLength)
+        guard frameLength > 0 else { return 0 }
+        var sum: Float = 0
+        for i in 0..<frameLength {
+            let s = channelData[i]
+            sum += s * s
+        }
+        let rms = sqrt(sum / Float(frameLength))
+        return min(1.0, rms * 12.0)
     }
 
     private func startAudioRecording() {

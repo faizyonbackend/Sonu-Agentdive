@@ -1,25 +1,5 @@
 import Foundation
-import LLM
-
-actor OfflineLLMActor {
-    private let bot: LLM
-
-    init(modelURL: URL, systemPrompt: String) throws {
-        guard let loaded = LLM(from: modelURL, template: .chatML(systemPrompt)) else {
-            throw NSError(
-                domain: "SonuLLM",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Could not load GGUF model. Try re-downloading."]
-            )
-        }
-        self.bot = loaded
-    }
-
-    func complete(prompt: String) async -> String {
-        let formatted = bot.preprocess(prompt, [])
-        return await bot.getCompletion(from: formatted)
-    }
-}
+import SonuLlama
 
 @MainActor
 final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDelegate {
@@ -33,7 +13,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     static let defaultModelURLString =
         "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
 
-    private var llmActor: OfflineLLMActor?
+    private var engine: SonuLlamaEngine?
     private var downloadTask: URLSessionDownloadTask?
     private lazy var downloadSession: URLSession = {
         URLSession(configuration: .default, delegate: self, delegateQueue: .main)
@@ -50,17 +30,30 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     }
 
     func refreshModelPresence() {
-        let exists = FileManager.default.fileExists(atPath: localModelURL.path)
-        isModelDownloaded = exists
-        if exists {
-            if isModelLoaded {
-                modelStatusText = "On-Device Model Ready (100% Offline)"
+        do {
+            try SonuLlamaEngine.validateGGUF(at: localModelURL)
+            isModelDownloaded = true
+            let attrs = try? FileManager.default.attributesOfItem(atPath: localModelURL.path)
+            let mb = ((attrs?[.size] as? NSNumber)?.int64Value ?? 0) / (1024 * 1024)
+            modelStatusText = isModelLoaded
+                ? "Qwen 1.5B Loaded (\(mb) MB, 100% Offline)"
+                : "Qwen 1.5B Verified (\(mb) MB) — Ready"
+        } catch {
+            isModelDownloaded = false
+            isModelLoaded = false
+            if FileManager.default.fileExists(atPath: localModelURL.path) {
+                modelStatusText = "Invalid/incomplete GGUF file — Tap Delete & Re-download"
             } else {
-                modelStatusText = "Downloaded (~1 GB) — Tap Load or Send Command"
+                modelStatusText = "Download Qwen 2.5 (1.5B, ~986 MB) once for offline AI chat"
             }
-        } else {
-            modelStatusText = "Download Qwen 2.5 (1.5B) once (~986 MB) for 100% offline AI"
         }
+    }
+
+    func deleteModel() {
+        engine = nil
+        isModelLoaded = false
+        try? FileManager.default.removeItem(at: localModelURL)
+        refreshModelPresence()
     }
 
     func startDownload() {
@@ -84,61 +77,76 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         defer {
             if accessing { pickedURL.stopAccessingSecurityScopedResource() }
         }
+        try SonuLlamaEngine.validateGGUF(at: pickedURL)
         if FileManager.default.fileExists(atPath: localModelURL.path) {
             try FileManager.default.removeItem(at: localModelURL)
         }
         try FileManager.default.copyItem(at: pickedURL, to: localModelURL)
-        llmActor = nil
+        engine = nil
         isModelLoaded = false
         refreshModelPresence()
     }
 
-    private func ensureLoaded() async throws -> OfflineLLMActor {
-        if let existing = llmActor {
+    func ensureLoaded() async throws -> SonuLlamaEngine {
+        if let existing = engine {
             return existing
         }
-        guard FileManager.default.fileExists(atPath: localModelURL.path) else {
-            throw NSError(
-                domain: "SonuLLM",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Offline model not downloaded yet. Open Model Setup to download (~986 MB) or import a .gguf file."]
-            )
-        }
-        modelStatusText = "Loading Qwen 1.5B on A15 GPU..."
+        try SonuLlamaEngine.validateGGUF(at: localModelURL)
+        modelStatusText = "Loading Qwen 1.5B into memory..."
         let url = localModelURL
         let created = try await Task.detached(priority: .userInitiated) {
-            try OfflineLLMActor(modelURL: url, systemPrompt: Self.offlineSystemPrompt)
+            try SonuLlamaEngine(modelURL: url, contextSize: 1024, batchSize: 512)
         }.value
 
-        self.llmActor = created
+        self.engine = created
         self.isModelLoaded = true
-        self.modelStatusText = "On-Device Model Ready (100% Offline)"
+        refreshModelPresence()
         return created
     }
 
+    func cancelActiveGeneration() async {
+        await engine?.cancel()
+    }
+
     func planOfflineAction(command: String, ocrText: String = "") async throws -> OfflinePlan {
-        let actor = try await ensureLoaded()
-        let contextPart = ocrText.isEmpty ? "" : "\nScreen OCR Text:\n\(ocrText.prefix(1200))\n"
-        let prompt = """
-        User Command: \(command)
-        \(contextPart)
-        Return ONLY valid JSON:
-        {"action":"chat|whatsapp|call|sms|youtube|maps|safari|settings|shortcut","target":"phone number, shortcut name, or URL","query":"search query if youtube/maps/safari","message":"message text if whatsapp/sms","reply_hindi":"friendly 1-2 sentence reply in Hindi Devanagari"}
-        """
-        let raw = await actor.complete(prompt: prompt)
-        if let data = Self.extractJSONData(from: raw),
-           let plan = try? JSONDecoder().decode(OfflinePlan.self, from: data) {
-            return plan
+        // 1. Instant deterministic task routing for phone actions (0ms, works even before LLM loads)
+        if ocrText.isEmpty, let routed = IntentRouter.route(command: command) {
+            return routed
         }
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return OfflinePlan(action: "chat", target: nil, query: nil, message: nil, replyHindi: cleaned.isEmpty ? "मैं तैयार हूँ।" : cleaned)
+
+        // 2. Real on-device Qwen 1.5B inference for Hindi chat, writing, Q&A, and OCR analysis
+        let llm = try await ensureLoaded()
+        let userPrompt: String
+        if !ocrText.isEmpty {
+            userPrompt = """
+            Screenshot text:
+            \(ocrText.prefix(1200))
+
+            User question: \(command)
+            Answer clearly in natural Hindi (Devanagari) in 2-4 short sentences.
+            """
+        } else {
+            userPrompt = command
+        }
+
+        let reply = try await llm.generate(
+            systemPrompt: Self.chatSystemPrompt,
+            userPrompt: userPrompt,
+            maxNewTokens: 200,
+            temperature: 0.35
+        )
+
+        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw SonuLlamaError.decodeFailed(-99)
+        }
+        return OfflinePlan(action: "chat", target: nil, query: nil, message: nil, replyHindi: trimmed)
     }
 
     func planWDAStep(goal: String, screenSummary: String, history: [String]) async throws -> WDAPlan {
-        let actor = try await ensureLoaded()
+        let llm = try await ensureLoaded()
         let hist = history.isEmpty ? "(none)" : history.suffix(5).joined(separator: "\n")
         let prompt = """
-        You are Sonu (सोनू) controlling an iPhone screen.
         Goal: \(goal)
         Previous steps:
         \(hist)
@@ -148,22 +156,42 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         Return ONLY valid JSON:
         {"action":"open_app|tap|type|scroll|home|wait|done","app":"whatsapp|youtube|safari|settings|messages|phone|camera|photos|maps|clock|notes|spotify|instagram","element_index":0,"x":null,"y":null,"text":"text","press_enter":false,"direction":"down|up|left|right","reply_hindi":"short Hindi reply"}
         """
-        let raw = await actor.complete(prompt: prompt)
+        let raw = try await llm.generate(
+            systemPrompt: Self.wdaSystemPrompt,
+            userPrompt: prompt,
+            maxNewTokens: 160,
+            temperature: 0.15
+        )
         if let data = Self.extractJSONData(from: raw),
            let plan = try? JSONDecoder().decode(WDAPlan.self, from: data) {
             return plan
         }
-        return WDAPlan(action: "done", app: nil, elementIndex: nil, x: nil, y: nil, text: nil, pressEnter: nil, direction: nil, replyHindi: "स्क्रीन समझने में दिक्कत आई, कृपया दोबारा बोलें।")
+        return WDAPlan(
+            action: "done",
+            app: nil,
+            elementIndex: nil,
+            x: nil,
+            y: nil,
+            text: nil,
+            pressEnter: nil,
+            direction: nil,
+            replyHindi: raw.isEmpty ? "स्क्रीन एक्शन JSON नहीं बन पाया।" : raw
+        )
     }
 
-    private static let offlineSystemPrompt = """
-    You are "Sonu" (सोनू), a warm, fast personal AI agent on the user's iPhone 13.
-    You understand Hindi, Hinglish (Hindi in English letters), and English.
-    Always write `reply_hindi` in natural Devanagari Hindi (keeping app names like WhatsApp, YouTube, Settings in English).
-    When outputting JSON, output ONLY raw JSON with no markdown or extra text.
+    private static let chatSystemPrompt = """
+    You are "Sonu" (सोनू), a helpful, smart personal AI assistant on the user's iPhone 13.
+    The user speaks in Hindi, Hinglish (Hindi in English letters), or English.
+    Always respond concisely and naturally in Hindi (Devanagari script, keeping English words like WhatsApp, YouTube, iPhone as-is).
+    Never say "मैं तैयार हूँ" as a placeholder — actually answer the user's question or request directly.
     """
 
-    private static func extractJSONData(from text: String) -> Data? {
+    private static let wdaSystemPrompt = """
+    You are "Sonu" (सोनू) controlling an iPhone screen.
+    Output ONLY a single valid JSON object with no markdown fences or extra commentary.
+    """
+
+    static func extractJSONData(from text: String) -> Data? {
         guard let start = text.firstIndex(of: "{"),
               let end = text.lastIndex(of: "}"),
               start <= end else {
@@ -199,6 +227,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let dest = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Self.defaultModelFilename)
         do {
+            try SonuLlamaEngine.validateGGUF(at: location)
             if FileManager.default.fileExists(atPath: dest.path) {
                 try FileManager.default.removeItem(at: dest)
             }
@@ -211,7 +240,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         } catch {
             Task { @MainActor in
                 self.isDownloading = false
-                self.modelStatusText = "Save failed: \(error.localizedDescription)"
+                self.modelStatusText = "Download invalid: \(error.localizedDescription)"
             }
         }
     }

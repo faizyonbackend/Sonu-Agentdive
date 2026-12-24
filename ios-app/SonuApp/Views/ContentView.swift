@@ -9,10 +9,10 @@ struct ContentView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
 
     private let quickCommands = [
-        "WhatsApp par Mummy ko message bhejo",
+        "WhatsApp kholo",
         "YouTube pe Arijit Singh chalao",
+        "Settings kholo",
         "Mujhe ek acchi Hindi kavita sunao",
-        "Delhi ka route Maps me dikhao",
     ]
 
     var body: some View {
@@ -25,7 +25,7 @@ struct ContentView: View {
                 )
                 .ignoresSafeArea()
 
-                VStack(spacing: 14) {
+                VStack(spacing: 12) {
                     statusHeader
 
                     if vm.brainMode != .pcServer && !vm.localLLM.isModelDownloaded {
@@ -41,6 +41,8 @@ struct ContentView: View {
                     stepLogList
 
                     quickCommandChips
+
+                    speechLanguageSwitcher
 
                     inputBar
 
@@ -70,7 +72,11 @@ struct ContentView: View {
                 allowedContentTypes: [UTType(filenameExtension: "gguf") ?? .data]
             ) { result in
                 if case .success(let url) = result {
-                    try? vm.localLLM.importLocalGGUF(from: url)
+                    do {
+                        try vm.localLLM.importLocalGGUF(from: url)
+                    } catch {
+                        vm.sonuReply = "GGUF import error: \(error.localizedDescription)"
+                    }
                     Task { await vm.refreshStatus() }
                 }
             }
@@ -134,7 +140,7 @@ struct ContentView: View {
     private var statusHeader: some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(vm.serverConnected && vm.wdaConnected ? Color.green : (vm.serverConnected ? Color.orange : Color.red))
+                .fill(vm.serverConnected && vm.wdaConnected ? Color.green : Color.orange)
                 .frame(width: 10, height: 10)
 
             Text(vm.statusMessage)
@@ -172,10 +178,17 @@ struct ContentView: View {
                 }
             }
 
-            Text(vm.speech.isListening && !vm.speech.liveTranscript.isEmpty ? vm.speech.liveTranscript : vm.sonuReply)
-                .font(.body)
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if vm.speech.isListening {
+                Text(vm.speech.liveTranscript.isEmpty ? "🎤 बोलिए... मैं सुन रहा हूँ" : vm.speech.liveTranscript)
+                    .font(.body)
+                    .foregroundStyle(.yellow)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(vm.sonuReply)
+                    .font(.body)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if !vm.speech.lastError.isEmpty {
                 Text(vm.speech.lastError)
@@ -249,6 +262,40 @@ struct ContentView: View {
         }
     }
 
+    private var speechLanguageSwitcher: some View {
+        HStack(spacing: 8) {
+            Text("Voice:")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.7))
+
+            Button("हिंदी (hi-IN)") {
+                vm.speechMode = .iosHindi
+            }
+            .font(.caption2.bold())
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(vm.speechMode == .iosHindi ? Color.cyan : Color.white.opacity(0.1), in: Capsule())
+            .foregroundStyle(vm.speechMode == .iosHindi ? .black : .white)
+
+            Button("Hinglish (en-IN)") {
+                vm.speechMode = .iosHinglish
+            }
+            .font(.caption2.bold())
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(vm.speechMode == .iosHinglish ? Color.cyan : Color.white.opacity(0.1), in: Capsule())
+            .foregroundStyle(vm.speechMode == .iosHinglish ? .black : .white)
+
+            Spacer()
+
+            if vm.speech.isListening {
+                ProgressView(value: vm.speech.audioLevel)
+                    .frame(width: 60)
+                    .tint(.green)
+            }
+        }
+    }
+
     private var inputBar: some View {
         HStack(spacing: 8) {
             PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
@@ -289,7 +336,7 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     Image(systemName: vm.speech.isListening ? "stop.circle.fill" : "mic.fill")
                         .font(.title2)
-                    Text(vm.speech.isListening ? "सुन रहा हूँ... (Tap to Send)" : "बोलिए (Speak to Sonu)")
+                    Text(vm.speech.isListening ? "बोलकर यहाँ दबाएँ (Send)" : "बोलिए (Speak to Sonu)")
                         .font(.headline)
                 }
                 .foregroundStyle(.white)
