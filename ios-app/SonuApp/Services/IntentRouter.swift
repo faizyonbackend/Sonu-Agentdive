@@ -27,6 +27,10 @@ enum IntentRouter {
 
         // 3. WhatsApp: "open whatsapp", "send whatsapp to Rahul saying hello", "message Mom on whatsapp hi"
         if lower.contains("whatsapp") {
+            let cleanAppCheck = stripKeywords(raw, words: ["open", "launch", "start", "whatsapp", "please", "sonu"])
+            if cleanAppCheck.isEmpty {
+                return OfflinePlan(action: "whatsapp_open", reply: "Opening WhatsApp.")
+            }
             let digits = extractPhoneDigits(from: raw)
             let (contact, msg) = extractWhatsAppOrSMS(from: raw, appWord: "whatsapp")
             if contact.isEmpty && msg.isEmpty && digits.isEmpty {
@@ -46,7 +50,7 @@ enum IntentRouter {
         }
 
         // 5. Phone Call: "call Mom", "call 9876543210", "dial 1234567"
-        if lower.hasPrefix("call ") || lower.hasPrefix("dial ") || lower.contains("call ") {
+        if lower.hasPrefix("call ") || lower.hasPrefix("dial ") || lower.contains(" call ") {
             let digits = extractPhoneDigits(from: raw)
             let target = digits.isEmpty
                 ? stripKeywords(raw, words: ["call", "dial", "phone", "please", "sonu", "to", "for", "me"])
