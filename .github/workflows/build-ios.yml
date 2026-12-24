@@ -1,7 +1,13 @@
-name: Build Sonu & WDA Unsigned IPAs
+name: Build Sonu Unsigned IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      build_wda:
+        description: "Also build optional WebDriverAgentRunner IPA"
+        required: false
+        default: false
+        type: boolean
   push:
     branches: [main]
     paths:
@@ -9,8 +15,8 @@ on:
       - ".github/workflows/build-ios.yml"
 
 jobs:
-  build-ios:
-    runs-on: macos-latest
+  build-sonu:
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
@@ -40,6 +46,17 @@ jobs:
           cd out
           zip -r "$GITHUB_WORKSPACE/Sonu-unsigned.ipa" Payload
 
+      - name: Upload Sonu IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonu-ios-ipa
+          path: Sonu-unsigned.ipa
+
+  build-wda:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_wda == true
+    runs-on: macos-15-intel
+
+    steps:
       - name: Clone & build WebDriverAgentRunner unsigned IPA
         run: |
           git clone --depth 1 https://github.com/appium/WebDriverAgent.git wda-src
@@ -48,7 +65,6 @@ jobs:
             -project WebDriverAgent.xcodeproj \
             -scheme WebDriverAgentRunner \
             -configuration Release \
-            -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath wda_build \
             CODE_SIGN_IDENTITY="" \
@@ -61,10 +77,8 @@ jobs:
           cd wda_out
           zip -r "$GITHUB_WORKSPACE/WebDriverAgentRunner-unsigned.ipa" Payload
 
-      - name: Upload IPA artifacts for Sideloadly
+      - name: Upload WDA IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sonu-ios-ipas
-          path: |
-            Sonu-unsigned.ipa
-            WebDriverAgentRunner-unsigned.ipa
+          name: wda-ios-ipa
+          path: WebDriverAgentRunner-unsigned.ipa
