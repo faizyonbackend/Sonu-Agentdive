@@ -3,28 +3,35 @@ import SonuLlama
 
 @MainActor
 final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDelegate {
+    @Published var selectedModel: LocalModelOption {
+        didSet {
+            UserDefaults.standard.set(selectedModel.rawValue, forKey: "sonu_local_model")
+            engine = nil
+            isModelLoaded = false
+            refreshModelPresence()
+        }
+    }
     @Published var isModelDownloaded = false
     @Published var isModelLoaded = false
     @Published var isDownloading = false
     @Published var downloadProgress: Double = 0
     @Published var modelStatusText = "Model not downloaded"
 
-    static let defaultModelFilename = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
-    static let defaultModelURLString =
-        "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
-
     private var engine: SonuLlamaEngine?
     private var downloadTask: URLSessionDownloadTask?
+    private var activeDownloadDest: URL?
     private lazy var downloadSession: URLSession = {
         URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     }()
 
     var localModelURL: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent(Self.defaultModelFilename)
+        return docs.appendingPathComponent(selectedModel.filename)
     }
 
     override init() {
+        let saved = UserDefaults.standard.string(forKey: "sonu_local_model") ?? LocalModelOption.qwen05B.rawValue
+        self.selectedModel = LocalModelOption(rawValue: saved) ?? .qwen05B
         super.init()
         refreshModelPresence()
     }
@@ -36,16 +43,23 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             let attrs = try? FileManager.default.attributesOfItem(atPath: localModelURL.path)
             let mb = ((attrs?[.size] as? NSNumber)?.int64Value ?? 0) / (1024 * 1024)
             modelStatusText = isModelLoaded
-                ? "Qwen 1.5B Loaded (\(mb) MB, 100% Offline)"
-                : "Qwen 1.5B Verified (\(mb) MB) — Ready"
+                ? "\(selectedModel.title) Loaded (\(mb) MB)"
+                : "\(selectedModel.title) Ready (\(mb) MB)"
         } catch {
             isModelDownloaded = false
             isModelLoaded = false
             if FileManager.default.fileExists(atPath: localModelURL.path) {
-                modelStatusText = "Invalid/incomplete GGUF file — Tap Delete & Re-download"
+                modelStatusText = "Incomplete GGUF file — Tap Delete & Re-download"
             } else {
-                modelStatusText = "Download Qwen 2.5 (1.5B, ~986 MB) once for offline AI chat"
+                modelStatusText = "Download \(selectedModel.title) once for offline AI chat"
             }
+        }
+    }
+
+    func preloadIfReady() {
+        guard isModelDownloaded, !isModelLoaded else { return }
+        Task {
+            _ = try? await ensureLoaded()
         }
     }
 
@@ -57,10 +71,11 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     }
 
     func startDownload() {
-        guard !isDownloading, let url = URL(string: Self.defaultModelURLString) else { return }
+        guard !isDownloading, let url = URL(string: selectedModel.downloadURL) else { return }
         isDownloading = true
         downloadProgress = 0
-        modelStatusText = "Downloading Qwen 2.5 1.5B (~986 MB)..."
+        activeDownloadDest = localModelURL
+        modelStatusText = "Downloading \(selectedModel.title)..."
         downloadTask = downloadSession.downloadTask(with: url)
         downloadTask?.resume()
     }
@@ -92,10 +107,10 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return existing
         }
         try SonuLlamaEngine.validateGGUF(at: localModelURL)
-        modelStatusText = "Loading Qwen 1.5B into memory..."
+        modelStatusText = "Loading \(selectedModel.title)..."
         let url = localModelURL
         let created = try await Task.detached(priority: .userInitiated) {
-            try SonuLlamaEngine(modelURL: url, contextSize: 1024, batchSize: 512)
+            try SonuLlamaEngine(modelURL: url, contextSize: 768, batchSize: 512)
         }.value
 
         self.engine = created
@@ -109,43 +124,48 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     }
 
     func planOfflineAction(command: String, ocrText: String = "") async throws -> OfflinePlan {
-        // 1. Instant deterministic task routing for phone actions (0ms, works even before LLM loads)
+        // 1. Instant deterministic task routing (0ms, works even before model loads)
         if ocrText.isEmpty, let routed = IntentRouter.route(command: command) {
             return routed
         }
 
-        // 2. Real on-device Qwen 1.5B inference for Hindi chat, writing, Q&A, and OCR analysis
+        // 2. Fast English on-device Qwen inference
         let llm = try await ensureLoaded()
-        let userPrompt: String
         if !ocrText.isEmpty {
-            userPrompt = """
+            let prompt = """
             Screenshot text:
-            \(ocrText.prefix(1200))
+            \(ocrText.prefix(1000))
 
-            User question: \(command)
-            Answer clearly in natural Hindi (Devanagari) in 2-4 short sentences.
+            Question: \(command)
+            Answer clearly in 1-3 short English sentences.
             """
-        } else {
-            userPrompt = command
+            let reply = try await llm.generate(
+                systemPrompt: Self.englishChatSystemPrompt,
+                userPrompt: prompt,
+                maxNewTokens: 120,
+                temperature: 0.3
+            )
+            let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw SonuLlamaError.decodeFailed(-99) }
+            return OfflinePlan(action: "chat", reply: trimmed)
         }
 
         let reply = try await llm.generate(
-            systemPrompt: Self.chatSystemPrompt,
-            userPrompt: userPrompt,
-            maxNewTokens: 200,
-            temperature: 0.35
+            systemPrompt: Self.englishChatSystemPrompt,
+            userPrompt: command,
+            maxNewTokens: 120,
+            temperature: 0.3
         )
-
         let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw SonuLlamaError.decodeFailed(-99)
         }
-        return OfflinePlan(action: "chat", target: nil, query: nil, message: nil, replyHindi: trimmed)
+        return OfflinePlan(action: "chat", reply: trimmed)
     }
 
     func planWDAStep(goal: String, screenSummary: String, history: [String]) async throws -> WDAPlan {
         let llm = try await ensureLoaded()
-        let hist = history.isEmpty ? "(none)" : history.suffix(5).joined(separator: "\n")
+        let hist = history.isEmpty ? "(none)" : history.suffix(4).joined(separator: "\n")
         let prompt = """
         Goal: \(goal)
         Previous steps:
@@ -154,41 +174,28 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         \(screenSummary)
 
         Return ONLY valid JSON:
-        {"action":"open_app|tap|type|scroll|home|wait|done","app":"whatsapp|youtube|safari|settings|messages|phone|camera|photos|maps|clock|notes|spotify|instagram","element_index":0,"x":null,"y":null,"text":"text","press_enter":false,"direction":"down|up|left|right","reply_hindi":"short Hindi reply"}
+        {"action":"open_app|tap|type|scroll|home|wait|done","app":"whatsapp|youtube|safari|settings|messages|phone|camera|photos|maps|clock|notes|spotify|instagram","element_index":0,"x":null,"y":null,"text":"text","press_enter":false,"direction":"down|up|left|right","reply":"short reply"}
         """
         let raw = try await llm.generate(
             systemPrompt: Self.wdaSystemPrompt,
             userPrompt: prompt,
-            maxNewTokens: 160,
+            maxNewTokens: 120,
             temperature: 0.15
         )
         if let data = Self.extractJSONData(from: raw),
            let plan = try? JSONDecoder().decode(WDAPlan.self, from: data) {
             return plan
         }
-        return WDAPlan(
-            action: "done",
-            app: nil,
-            elementIndex: nil,
-            x: nil,
-            y: nil,
-            text: nil,
-            pressEnter: nil,
-            direction: nil,
-            replyHindi: raw.isEmpty ? "स्क्रीन एक्शन JSON नहीं बन पाया।" : raw
-        )
+        return WDAPlan(action: "done", reply: raw.isEmpty ? "Could not parse screen action." : raw)
     }
 
-    private static let chatSystemPrompt = """
-    You are "Sonu" (सोनू), a helpful, smart personal AI assistant on the user's iPhone 13.
-    The user speaks in Hindi, Hinglish (Hindi in English letters), or English.
-    Always respond concisely and naturally in Hindi (Devanagari script, keeping English words like WhatsApp, YouTube, iPhone as-is).
-    Never say "मैं तैयार हूँ" as a placeholder — actually answer the user's question or request directly.
+    private static let englishChatSystemPrompt = """
+    You are Sonu, a fast, helpful personal AI assistant running locally on the user's iPhone 13.
+    Respond directly in clear, concise English (1-3 short sentences). Do not repeat the user's question.
     """
 
     private static let wdaSystemPrompt = """
-    You are "Sonu" (सोनू) controlling an iPhone screen.
-    Output ONLY a single valid JSON object with no markdown fences or extra commentary.
+    You are Sonu controlling an iPhone screen. Output ONLY a single valid JSON object.
     """
 
     nonisolated static func extractJSONData(from text: String) -> Data? {
@@ -215,7 +222,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             self.downloadProgress = ratio
             let mb = totalBytesWritten / (1024 * 1024)
             let totalMb = totalBytesExpectedToWrite / (1024 * 1024)
-            self.modelStatusText = "Downloading Qwen 1.5B: \(mb) / \(totalMb) MB"
+            self.modelStatusText = "Downloading: \(mb) / \(totalMb) MB"
         }
     }
 
@@ -224,21 +231,19 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        let dest = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(Self.defaultModelFilename)
-        do {
-            try SonuLlamaEngine.validateGGUF(at: location)
-            if FileManager.default.fileExists(atPath: dest.path) {
-                try FileManager.default.removeItem(at: dest)
-            }
-            try FileManager.default.moveItem(at: location, to: dest)
-            Task { @MainActor in
+        Task { @MainActor in
+            let dest = self.activeDownloadDest ?? self.localModelURL
+            do {
+                try SonuLlamaEngine.validateGGUF(at: location)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    try FileManager.default.removeItem(at: dest)
+                }
+                try FileManager.default.moveItem(at: location, to: dest)
                 self.isDownloading = false
                 self.downloadProgress = 1.0
                 self.refreshModelPresence()
-            }
-        } catch {
-            Task { @MainActor in
+                self.preloadIfReady()
+            } catch {
                 self.isDownloading = false
                 self.modelStatusText = "Download invalid: \(error.localizedDescription)"
             }

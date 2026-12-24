@@ -3,8 +3,9 @@ import Foundation
 import Speech
 
 @MainActor
-final class SpeechService: NSObject, ObservableObject {
+final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false
+    @Published var isSpeaking = false
     @Published var liveTranscript = ""
     @Published var lastError = ""
     @Published var audioLevel: Float = 0
@@ -13,12 +14,34 @@ final class SpeechService: NSObject, ObservableObject {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var gotFinalResult = false
+    private var permissionsGranted = false
+    private var cachedRecognizers: [String: SFSpeechRecognizer] = [:]
+    private var silenceTimerTask: Task<Void, Never>?
+    private var onAutoFinishCallback: (@MainActor (String) async -> Void)?
+    private var isFinishing = false
+    private var activeMode: SpeechInputMode = .englishUS
+
     private var audioRecorder: AVAudioRecorder?
     private var recordedFileURL: URL?
 
     private let synthesizer = AVSpeechSynthesizer()
 
-    func requestPermissions() async -> Bool {
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    func prepareOnLaunch(localeId: String = "en-US") {
+        if cachedRecognizers[localeId] == nil {
+            cachedRecognizers[localeId] = SFSpeechRecognizer(locale: Locale(identifier: localeId))
+        }
+        Task {
+            _ = await ensurePermissions()
+        }
+    }
+
+    func ensurePermissions() async -> Bool {
+        if permissionsGranted { return true }
         let micGranted: Bool
         if #available(iOS 17.0, *) {
             micGranted = await AVAudioApplication.requestRecordPermission()
@@ -35,19 +58,35 @@ final class SpeechService: NSObject, ObservableObject {
                 cont.resume(returning: status)
             }
         }
-        return micGranted && speechStatus == .authorized
+        permissionsGranted = micGranted && speechStatus == .authorized
+        return permissionsGranted
     }
 
-    func startListening(mode: SpeechInputMode) async {
+    func startListening(
+        mode: SpeechInputMode,
+        onAutoFinish: @escaping @MainActor (String) async -> Void
+    ) async {
+        let wasSpeaking = synthesizer.isSpeaking
         stopSpeaking()
+        if wasSpeaking {
+            try? await Task.sleep(nanoseconds: 140_000_000)
+        }
+
         lastError = ""
         liveTranscript = ""
         gotFinalResult = false
+        isFinishing = false
         audioLevel = 0
+        activeMode = mode
+        onAutoFinishCallback = onAutoFinish
 
-        let ok = await requestPermissions()
+        // Reflect listening state immediately so UI never feels unresponsive
+        isListening = true
+
+        let ok = await ensurePermissions()
         guard ok else {
-            lastError = "Settings में Microphone और Speech Recognition परमिशन ऑन करें।"
+            isListening = false
+            lastError = "Enable Microphone & Speech Recognition in Settings."
             return
         }
 
@@ -60,6 +99,7 @@ final class SpeechService: NSObject, ObservableObject {
             )
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
+            isListening = false
             lastError = "Audio session error: \(error.localizedDescription)"
             return
         }
@@ -72,6 +112,12 @@ final class SpeechService: NSObject, ObservableObject {
     }
 
     func finishListening(mode: SpeechInputMode) async -> (transcript: String, audioURL: URL?) {
+        guard !isFinishing else {
+            return (liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines), nil)
+        }
+        isFinishing = true
+        silenceTimerTask?.cancel()
+        silenceTimerTask = nil
         isListening = false
         audioLevel = 0
 
@@ -87,10 +133,9 @@ final class SpeechService: NSObject, ObservableObject {
         audioEngine.inputNode.removeTap(onBus: 0)
         recognitionRequest?.endAudio()
 
-        // Wait up to 650ms for final speech words to settle before reading transcript
-        for _ in 0..<13 {
+        for _ in 0..<10 {
             if gotFinalResult { break }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            try? await Task.sleep(nanoseconds: 45_000_000)
         }
 
         let finalText = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -101,7 +146,7 @@ final class SpeechService: NSObject, ObservableObject {
         return (finalText, nil)
     }
 
-    func speakHindi(_ text: String) {
+    func speakEnglish(_ text: String, localeId: String = "en-US") {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
 
@@ -118,9 +163,10 @@ final class SpeechService: NSObject, ObservableObject {
         }
 
         let utterance = AVSpeechUtterance(string: clean)
-        utterance.voice = AVSpeechSynthesisVoice(language: "hi-IN") ?? AVSpeechSynthesisVoice(language: "en-IN")
-        utterance.rate = 0.50
+        utterance.voice = AVSpeechSynthesisVoice(language: localeId) ?? AVSpeechSynthesisVoice(language: "en-US")
+        utterance.rate = 0.52
         utterance.pitchMultiplier = 1.0
+        isSpeaking = true
         synthesizer.speak(utterance)
     }
 
@@ -128,27 +174,44 @@ final class SpeechService: NSObject, ObservableObject {
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
+        isSpeaking = false
     }
+
+    // MARK: - AVSpeechSynthesizerDelegate
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.isSpeaking = false }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.isSpeaking = false }
+    }
+
+    // MARK: - Private Speech Helpers
 
     private func startAppleSpeechRecognition(localeId: String) {
         cleanupAppleSpeechEngine()
 
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId))
-                ?? SFSpeechRecognizer(locale: Locale(identifier: "en-IN")) else {
-            lastError = "Speech recognizer (\(localeId)) इस डिवाइस पर उपलब्ध नहीं है।"
+        let recognizer = cachedRecognizers[localeId]
+            ?? SFSpeechRecognizer(locale: Locale(identifier: localeId))
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+
+        guard let recognizer else {
+            isListening = false
+            lastError = "Speech recognizer (\(localeId)) unavailable."
             return
         }
+        cachedRecognizers[localeId] = recognizer
 
         guard recognizer.isAvailable else {
-            lastError = "Speech service अभी उपलब्ध नहीं है (Dictation चेक करें)।"
+            isListening = false
+            lastError = "Speech service currently unavailable."
             return
         }
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
-        // Do NOT force requiresOnDeviceRecognition = true; iOS automatically runs on-device when cached,
-        // and forcing it causes silent failures if offline Hindi dictation pack isn't downloaded yet.
         request.requiresOnDeviceRecognition = false
         self.recognitionRequest = request
 
@@ -166,28 +229,32 @@ final class SpeechService: NSObject, ObservableObject {
         audioEngine.prepare()
         do {
             try audioEngine.start()
-            isListening = true
         } catch {
+            isListening = false
             lastError = "Mic start failed: \(error.localizedDescription)"
             cleanupAppleSpeechEngine()
             return
         }
 
+        // Safety idle timeout if user doesn't speak at all
+        resetSilenceTimer(seconds: 7.0, onlyIfHasText: false)
+
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let result {
-                    let text = result.bestTranscription.formattedString
-                    if !text.isEmpty {
+                    let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty && text != self.liveTranscript {
                         self.liveTranscript = text
+                        // Auto-send 1.3s after user stops talking
+                        self.resetSilenceTimer(seconds: 1.3, onlyIfHasText: true)
                     }
                     if result.isFinal {
                         self.gotFinalResult = true
                     }
                 }
                 if let error {
-                    // Ignore harmless cancellation error after user stops
-                    if self.isListening {
+                    if self.isListening && !self.isFinishing {
                         self.lastError = "Speech error: \(error.localizedDescription)"
                         self.cleanupAppleSpeechEngine()
                         self.isListening = false
@@ -198,7 +265,23 @@ final class SpeechService: NSObject, ObservableObject {
         }
     }
 
+    private func resetSilenceTimer(seconds: Double, onlyIfHasText: Bool) {
+        silenceTimerTask?.cancel()
+        silenceTimerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.isListening, !self.isFinishing else { return }
+            let hasText = !self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if onlyIfHasText && !hasText { return }
+            let res = await self.finishListening(mode: self.activeMode)
+            if !res.transcript.isEmpty {
+                await self.onAutoFinishCallback?(res.transcript)
+            }
+        }
+    }
+
     private func cleanupAppleSpeechEngine() {
+        silenceTimerTask?.cancel()
+        silenceTimerTask = nil
         if audioEngine.isRunning {
             audioEngine.stop()
         }
@@ -238,6 +321,7 @@ final class SpeechService: NSObject, ObservableObject {
             self.recordedFileURL = url
             self.isListening = true
         } catch {
+            isListening = false
             lastError = "Audio recorder error: \(error.localizedDescription)"
         }
     }

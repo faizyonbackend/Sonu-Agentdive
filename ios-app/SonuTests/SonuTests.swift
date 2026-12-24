@@ -3,46 +3,56 @@ import SonuLlama
 @testable import Sonu
 
 final class SonuTests: XCTestCase {
-    func testHindiAndHinglishIntentRouting() {
-        let waOpen = IntentRouter.route(command: "WhatsApp kholo")
+    func testEnglishIntentRouting() {
+        let waOpen = IntentRouter.route(command: "Open WhatsApp")
         XCTAssertEqual(waOpen?.action, "whatsapp_open")
 
-        let waMsg = IntentRouter.route(command: "Rahul ko WhatsApp pe hello bhejo")
+        let waMsg = IntentRouter.route(command: "Send WhatsApp to Rahul saying I am outside")
         XCTAssertEqual(waMsg?.action, "whatsapp")
         XCTAssertEqual(waMsg?.target, "Rahul")
-        XCTAssertEqual(waMsg?.message, "hello")
+        XCTAssertEqual(waMsg?.message, "I am outside")
 
-        let yt = IntentRouter.route(command: "YouTube pe Arijit Singh chalao")
+        let yt = IntentRouter.route(command: "Open YouTube and play lofi beats")
         XCTAssertEqual(yt?.action, "youtube")
-        XCTAssertEqual(yt?.query, "Arijit Singh")
+        XCTAssertEqual(yt?.query, "lofi beats")
 
-        let callNum = IntentRouter.route(command: "9876543210 pe call karo")
+        let callNum = IntentRouter.route(command: "Call 9876543210")
         XCTAssertEqual(callNum?.action, "call")
         XCTAssertEqual(callNum?.target, "9876543210")
 
-        let callName = IntentRouter.route(command: "Mummy ko call karo")
+        let callName = IntentRouter.route(command: "Call Mom")
         XCTAssertEqual(callName?.action, "call")
-        XCTAssertEqual(callName?.target, "Mummy")
+        XCTAssertEqual(callName?.target, "Mom")
 
-        let maps = IntentRouter.route(command: "Maps me India Gate dikhao")
+        let sms = IntentRouter.route(command: "Text Alex saying Running 5 mins late")
+        XCTAssertEqual(sms?.action, "sms")
+        XCTAssertEqual(sms?.target, "Alex")
+        XCTAssertEqual(sms?.message, "Running 5 mins late")
+
+        let maps = IntentRouter.route(command: "Directions to India Gate")
         XCTAssertEqual(maps?.action, "maps")
         XCTAssertEqual(maps?.query, "India Gate")
 
-        let settings = IntentRouter.route(command: "Settings kholo")
+        let search = IntentRouter.route(command: "Search for weather in Delhi")
+        XCTAssertEqual(search?.action, "safari")
+        XCTAssertEqual(search?.query, "weather in Delhi")
+
+        let settings = IntentRouter.route(command: "Open Settings")
         XCTAssertEqual(settings?.action, "settings")
 
-        let spotify = IntentRouter.route(command: "Spotify kholo")
-        XCTAssertEqual(spotify?.action, "spotify")
+        let shortcut = IntentRouter.route(command: "Run shortcut Morning Routine")
+        XCTAssertEqual(shortcut?.action, "shortcut")
+        XCTAssertEqual(shortcut?.target, "Morning Routine")
 
-        // General knowledge / chat must fall through to the local LLM (return nil)
-        XCTAssertNil(IntentRouter.route(command: "Mujhe ek acchi Hindi kavita sunao"))
-        XCTAssertNil(IntentRouter.route(command: "Bharat ki rajdhani kya hai"))
+        // General knowledge / chat falls through to local LLM
+        XCTAssertNil(IntentRouter.route(command: "Tell me a short space fact"))
+        XCTAssertNil(IntentRouter.route(command: "What is the capital of India?"))
     }
 
     func testJSONExtractionHandlesFences() {
         let raw = """
         ```json
-        {"action":"tap","element_index":2,"reply_hindi":"टैप कर रहा हूँ।"}
+        {"action":"tap","element_index":2,"reply":"Tapping it now."}
         ```
         """
         let data = LocalLLMService.extractJSONData(from: raw)
@@ -56,19 +66,18 @@ final class SonuTests: XCTestCase {
             "CI test GGUF not present at /tmp/sonu_ci_test.gguf"
         )
 
-        let engine = try SonuLlamaEngine(modelURL: testModelURL, contextSize: 1024, batchSize: 512)
+        let engine = try SonuLlamaEngine(modelURL: testModelURL, contextSize: 768, batchSize: 512)
 
         let turn1 = try await engine.generate(
-            systemPrompt: "You are Sonu, a concise helpful assistant.",
+            systemPrompt: "You are Sonu, a fast, concise personal assistant.",
             userPrompt: "Say hello in one short sentence.",
             maxNewTokens: 40,
             temperature: 0.2
         )
         XCTAssertFalse(turn1.isEmpty, "Turn 1 produced empty output")
 
-        // Turn 2 verifies KV cache is cleanly reset between turns (regression test for old LLM.swift bug)
         let turn2 = try await engine.generate(
-            systemPrompt: "You are Sonu, a concise helpful assistant.",
+            systemPrompt: "You are Sonu, a fast, concise personal assistant.",
             userPrompt: "What is 2 + 2? Answer briefly.",
             maxNewTokens: 30,
             temperature: 0.2
@@ -76,9 +85,9 @@ final class SonuTests: XCTestCase {
         XCTAssertFalse(turn2.isEmpty, "Turn 2 failed / returned empty output")
 
         let turn3 = try await engine.generate(
-            systemPrompt: "You are Sonu, a helpful assistant.",
-            userPrompt: "Reply politely to: Namaste Sonu",
-            maxNewTokens: 40,
+            systemPrompt: "You are Sonu, a fast, concise personal assistant.",
+            userPrompt: "Tell me one quick tip to stay productive.",
+            maxNewTokens: 45,
             temperature: 0.2
         )
         XCTAssertFalse(turn3.isEmpty, "Turn 3 returned empty output")

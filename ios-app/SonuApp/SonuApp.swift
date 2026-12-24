@@ -33,7 +33,7 @@ struct AskSonuIntent: AppIntent {
                 }
             }
         }
-        return .result(dialog: IntentDialog(stringLiteral: "सोनू तैयार है: \(command)"))
+        return .result(dialog: IntentDialog(stringLiteral: "Sonu is ready: \(command)"))
     }
 }
 

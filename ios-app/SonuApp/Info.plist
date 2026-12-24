@@ -35,6 +35,8 @@
 		<string>mobilenotes</string>
 		<string>calshow</string>
 		<string>photos-redirect</string>
+		<string>mailto</string>
+		<string>facetime</string>
 	</array>
 	<key>NSContactsUsageDescription</key>
 	<string>Sonu checks Contacts only when you ask to call or WhatsApp someone by name.</string>

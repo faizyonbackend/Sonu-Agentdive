@@ -4,14 +4,14 @@ import UIKit
 import Vision
 
 enum OfflineActionExecutor {
-    /// Extract Hindi & English text from a screenshot or photo completely offline on iPhone.
+    /// Extract text from a screenshot or photo completely offline on iPhone.
     static func recognizeText(from image: UIImage) async throws -> String {
         guard let cgImage = image.cgImage else { return "" }
         return try await Task.detached(priority: .userInitiated) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["hi-IN", "en-US"]
+            request.recognitionLanguages = ["en-US"]
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             try handler.perform([request])
             let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
@@ -81,13 +81,29 @@ enum OfflineActionExecutor {
             if let phone = await lookupPhoneNumber(for: rawTarget) {
                 urlToOpen = URL(string: "tel://\(phone)")
             } else {
-                return "Contact '\(rawTarget)' not found (allow Contacts access in Settings)"
+                return "Contact '\(rawTarget)' not found (check Contacts permission)"
             }
+
+        case "facetime":
+            if let phone = await lookupPhoneNumber(for: rawTarget) {
+                urlToOpen = URL(string: "facetime://\(phone)")
+            } else {
+                return "Contact '\(rawTarget)' not found for FaceTime"
+            }
+
+        case "facetime_app":
+            urlToOpen = URL(string: "facetime://")
 
         case "sms":
             let phone = await lookupPhoneNumber(for: rawTarget) ?? ""
             let encoded = message.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             urlToOpen = URL(string: "sms:\(phone)&body=\(encoded)")
+
+        case "messages":
+            urlToOpen = URL(string: "sms:")
+
+        case "mail":
+            urlToOpen = rawTarget.isEmpty ? URL(string: "mailto:") : URL(string: "mailto:\(rawTarget)")
 
         case "youtube":
             let q = (query.isEmpty ? rawTarget : query)
@@ -128,6 +144,9 @@ enum OfflineActionExecutor {
         case "photos":
             urlToOpen = URL(string: "photos-redirect://")
 
+        case "shortcuts_app":
+            urlToOpen = URL(string: "shortcuts://")
+
         case "shortcut":
             let name = (rawTarget.isEmpty ? query : rawTarget).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             if !name.isEmpty {
@@ -150,6 +169,6 @@ enum OfflineActionExecutor {
                 return webOpened ? "Opened YouTube in Safari" : "Could not open YouTube"
             }
         }
-        return opened ? "Opened \(action)" : "App not installed or blocked (\(action))"
+        return opened ? "Executed \(action)" : "App not installed or unavailable (\(action))"
     }
 }

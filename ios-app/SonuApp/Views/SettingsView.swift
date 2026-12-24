@@ -19,10 +19,20 @@ struct SettingsView: View {
                 }
 
                 Section("On-Device Offline Model (iPhone 13 A15)") {
+                    Picker("Model Size", selection: $vm.localLLM.selectedModel) {
+                        ForEach(LocalModelOption.allCases) { opt in
+                            Text(opt.title).tag(opt)
+                        }
+                    }
+                    .onChange(of: vm.localLLM.selectedModel) { _, _ in
+                        Task { await vm.refreshStatus() }
+                    }
+
                     Text(vm.localLLM.modelStatusText)
                         .font(.caption)
+
                     if !vm.localLLM.isModelDownloaded && !vm.localLLM.isDownloading {
-                        Button("Download Qwen 2.5 1.5B (~986 MB)") {
+                        Button("Download \(vm.localLLM.selectedModel.title)") {
                             vm.localLLM.startDownload()
                         }
                     } else if vm.localLLM.isModelDownloaded {
@@ -34,7 +44,7 @@ struct SettingsView: View {
                 }
 
                 if vm.brainMode == .onDeviceWDA {
-                    Section("Direct WDA Skydive Endpoint (Zero PC AI)") {
+                    Section("Direct WDA Skydive Endpoint") {
                         TextField("http://127.0.0.1:8100", text: $vm.wdaURL)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -51,14 +61,14 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Hindi & Hinglish Speech Input") {
+                Section("Voice Input & Output") {
                     Picker("Speech Engine", selection: $vm.speechMode) {
                         ForEach(SpeechInputMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
 
-                    Toggle("Speak Sonu Replies in Hindi", isOn: $vm.speakReplies)
+                    Toggle("Speak Sonu Replies", isOn: $vm.speakReplies)
                 }
 
                 Section("Status") {

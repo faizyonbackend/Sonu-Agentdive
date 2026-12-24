@@ -9,10 +9,10 @@ struct ContentView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
 
     private let quickCommands = [
-        "WhatsApp kholo",
-        "YouTube pe Arijit Singh chalao",
-        "Settings kholo",
-        "Mujhe ek acchi Hindi kavita sunao",
+        "Open WhatsApp",
+        "Open YouTube and play lofi beats",
+        "Open Settings",
+        "Tell me a short space fact",
     ]
 
     var body: some View {
@@ -51,7 +51,7 @@ struct ContentView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            .navigationTitle("Sonu (सोनू)")
+            .navigationTitle("Sonu")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
@@ -91,14 +91,14 @@ struct ContentView: View {
                 }
             }
             .task {
-                await vm.refreshStatus()
+                await vm.startup()
             }
         }
     }
 
     private var offlineModelSetupCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("ऑफलाइन AI मॉडल सेटअप (One-Time)")
+            Text("Offline AI Setup (One-Time)")
                 .font(.subheadline.bold())
                 .foregroundStyle(.cyan)
 
@@ -116,7 +116,7 @@ struct ContentView: View {
                 .foregroundStyle(.red)
             } else {
                 HStack(spacing: 10) {
-                    Button("Download Qwen 1.5B (~986 MB)") {
+                    Button("Download \(vm.localLLM.selectedModel.sizeLabel) Fast AI") {
                         vm.localLLM.startDownload()
                     }
                     .buttonStyle(.borderedProminent)
@@ -166,7 +166,7 @@ struct ContentView: View {
     private var replyCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("सोनू • \(vm.brainMode.title)")
+                Text("Sonu • \(vm.brainMode.title)")
                     .font(.caption.bold())
                     .foregroundStyle(.cyan)
                     .lineLimit(1)
@@ -179,7 +179,7 @@ struct ContentView: View {
             }
 
             if vm.speech.isListening {
-                Text(vm.speech.liveTranscript.isEmpty ? "🎤 बोलिए... मैं सुन रहा हूँ" : vm.speech.liveTranscript)
+                Text(vm.speech.liveTranscript.isEmpty ? "Listening... speak now (auto-sends on pause)" : vm.speech.liveTranscript)
                     .font(.body)
                     .foregroundStyle(.yellow)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -202,13 +202,13 @@ struct ContentView: View {
 
     private var confirmationBanner: some View {
         HStack(spacing: 12) {
-            Button("हाँ, कर दो") {
+            Button("Confirm") {
                 Task { await vm.respondConfirmation(approved: true) }
             }
             .buttonStyle(.borderedProminent)
             .tint(.green)
 
-            Button("नहीं, रोको") {
+            Button("Cancel") {
                 Task { await vm.respondConfirmation(approved: false) }
             }
             .buttonStyle(.borderedProminent)
@@ -268,23 +268,23 @@ struct ContentView: View {
                 .font(.caption2)
                 .foregroundStyle(.white.opacity(0.7))
 
-            Button("हिंदी (hi-IN)") {
-                vm.speechMode = .iosHindi
+            Button("English (US)") {
+                vm.speechMode = .englishUS
             }
             .font(.caption2.bold())
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(vm.speechMode == .iosHindi ? Color.cyan : Color.white.opacity(0.1), in: Capsule())
-            .foregroundStyle(vm.speechMode == .iosHindi ? .black : .white)
+            .background(vm.speechMode == .englishUS ? Color.cyan : Color.white.opacity(0.1), in: Capsule())
+            .foregroundStyle(vm.speechMode == .englishUS ? .black : .white)
 
-            Button("Hinglish (en-IN)") {
-                vm.speechMode = .iosHinglish
+            Button("English (India)") {
+                vm.speechMode = .englishIN
             }
             .font(.caption2.bold())
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(vm.speechMode == .iosHinglish ? Color.cyan : Color.white.opacity(0.1), in: Capsule())
-            .foregroundStyle(vm.speechMode == .iosHinglish ? .black : .white)
+            .background(vm.speechMode == .englishIN ? Color.cyan : Color.white.opacity(0.1), in: Capsule())
+            .foregroundStyle(vm.speechMode == .englishIN ? .black : .white)
 
             Spacer()
 
@@ -305,7 +305,7 @@ struct ContentView: View {
                     .foregroundStyle(.cyan)
             }
 
-            TextField("हिंदी या Hinglish में लिखें...", text: $vm.commandInput)
+            TextField("Type a command or question...", text: $vm.commandInput)
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -329,14 +329,14 @@ struct ContentView: View {
     }
 
     private var micOrbButton: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 12) {
             Button {
                 Task { await vm.toggleVoice() }
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: vm.speech.isListening ? "stop.circle.fill" : "mic.fill")
                         .font(.title2)
-                    Text(vm.speech.isListening ? "बोलकर यहाँ दबाएँ (Send)" : "बोलिए (Speak to Sonu)")
+                    Text(vm.speech.isListening ? "Listening... (Tap to Send)" : "Speak to Sonu")
                         .font(.headline)
                 }
                 .foregroundStyle(.white)
@@ -352,11 +352,11 @@ struct ContentView: View {
                 )
             }
 
-            if vm.isRunning {
+            if vm.isRunning || vm.speech.isSpeaking {
                 Button {
                     Task { await vm.stopNow() }
                 } label: {
-                    Text("रुको")
+                    Text("Stop")
                         .font(.headline)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 18)

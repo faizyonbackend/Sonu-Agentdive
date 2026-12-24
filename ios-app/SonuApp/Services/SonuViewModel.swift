@@ -13,7 +13,10 @@ final class SonuViewModel: ObservableObject {
         didSet { UserDefaults.standard.set(wdaURL, forKey: "sonu_wda_url") }
     }
     @Published var speechMode: SpeechInputMode {
-        didSet { UserDefaults.standard.set(speechMode.rawValue, forKey: "sonu_speech_mode") }
+        didSet {
+            UserDefaults.standard.set(speechMode.rawValue, forKey: "sonu_speech_mode")
+            speech.prepareOnLaunch(localeId: speechMode.localeIdentifier)
+        }
     }
     @Published var speakReplies: Bool {
         didSet { UserDefaults.standard.set(speakReplies, forKey: "sonu_speak_replies") }
@@ -23,7 +26,7 @@ final class SonuViewModel: ObservableObject {
     @Published var activeGoal = ""
     @Published var taskStatus = "idle"
     @Published var steps: [AgentStep] = []
-    @Published var sonuReply = "नमस्ते! मैं सोनू हूँ। नीचे बोलें या लिखें (जैसे: 'WhatsApp kholo' या कोई सवाल पूछें)।"
+    @Published var sonuReply = "Hi! I'm Sonu, your offline iPhone agent. Tap Speak or type a command."
     @Published var currentTaskId: String?
     @Published var isRunning = false
     @Published var waitingConfirmation = false
@@ -45,12 +48,20 @@ final class SonuViewModel: ObservableObject {
         self.brainMode = AgentBrainMode(rawValue: savedBrain) ?? .onDeviceOffline
         self.serverURL = UserDefaults.standard.string(forKey: "sonu_server_url") ?? "http://192.168.1.100:8765"
         self.wdaURL = UserDefaults.standard.string(forKey: "sonu_wda_url") ?? "http://127.0.0.1:8100"
-        let savedSpeech = UserDefaults.standard.string(forKey: "sonu_speech_mode") ?? SpeechInputMode.iosHindi.rawValue
-        self.speechMode = SpeechInputMode(rawValue: savedSpeech) ?? .iosHindi
+        let savedSpeech = UserDefaults.standard.string(forKey: "sonu_speech_mode") ?? SpeechInputMode.englishUS.rawValue
+        self.speechMode = SpeechInputMode(rawValue: savedSpeech) ?? .englishUS
         if UserDefaults.standard.object(forKey: "sonu_speak_replies") == nil {
             self.speakReplies = true
         } else {
             self.speakReplies = UserDefaults.standard.bool(forKey: "sonu_speak_replies")
+        }
+    }
+
+    func startup() async {
+        speech.prepareOnLaunch(localeId: speechMode.localeIdentifier)
+        await refreshStatus()
+        if brainMode != .pcServer {
+            localLLM.preloadIfReady()
         }
     }
 
@@ -62,7 +73,7 @@ final class SonuViewModel: ObservableObject {
             wdaConnected = true
             statusMessage = localLLM.isModelDownloaded
                 ? "Offline AI + Phone Actions Ready"
-                : "Phone Actions Ready (Download Qwen 1.5B for AI Chat)"
+                : "Phone Actions Ready (Download \(localLLM.selectedModel.sizeLabel) model for AI Chat)"
 
         case .onDeviceWDA:
             let wdaOK = await directWDA.checkReachable(baseURL: wdaURL)
@@ -89,20 +100,20 @@ final class SonuViewModel: ObservableObject {
     }
 
     func handlePickedScreenshot(_ image: UIImage) async {
-        sonuReply = "स्क्रीनशॉट पढ़ रहा हूँ (ऑफलाइन OCR)..."
+        sonuReply = "Reading screenshot offline..."
         do {
             let text = try await OfflineActionExecutor.recognizeText(from: image)
             pendingOCRText = text
             if text.isEmpty {
-                sonuReply = "इस इमेज में कोई साफ़ टेक्स्ट नहीं मिला।"
+                sonuReply = "No readable text found in that image."
             } else {
                 let summaryCmd = commandInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "इस स्क्रीनशॉट में क्या लिखा है हिंदी में संक्षेप में बताओ।"
+                    ? "Summarize what is written in this screenshot."
                     : commandInput
                 await runCommand(summaryCmd)
             }
         } catch {
-            sonuReply = "OCR में दिक्कत आई: \(error.localizedDescription)"
+            sonuReply = "OCR error: \(error.localizedDescription)"
         }
     }
 
@@ -117,10 +128,14 @@ final class SonuViewModel: ObservableObject {
             } else if !speech.lastError.isEmpty {
                 sonuReply = speech.lastError
             } else {
-                sonuReply = "आवाज़ साफ़ सुनाई नहीं दी — माइक दबाकर स्पष्ट बोलें या Hinglish मोड ट्राई करें।"
+                sonuReply = "Didn't catch that — tap Speak and talk right away."
             }
         } else {
-            await speech.startListening(mode: speechMode)
+            await speech.startListening(mode: speechMode) { [weak self] transcript in
+                guard let self else { return }
+                self.commandInput = transcript
+                await self.runCommand(transcript)
+            }
         }
     }
 
@@ -149,13 +164,13 @@ final class SonuViewModel: ObservableObject {
     }
 
     private func runOnDeviceOffline(command: String) async {
-        sonuReply = "सोनू काम कर रहा है..."
+        sonuReply = "Working on it..."
         onDeviceTask = Task {
             do {
                 let plan = try await localLLM.planOfflineAction(command: command, ocrText: pendingOCRText)
                 pendingOCRText = ""
                 let detail = await OfflineActionExecutor.execute(plan)
-                let reply = plan.replyHindi ?? detail
+                let reply = plan.reply ?? detail
                 self.steps = [
                     AgentStep(
                         step: 1,
@@ -169,17 +184,19 @@ final class SonuViewModel: ObservableObject {
                 self.sonuReply = reply
                 self.taskStatus = "completed"
                 self.isRunning = false
-                if self.speakReplies { self.speech.speakHindi(reply) }
+                if self.speakReplies {
+                    self.speech.speakEnglish(reply, localeId: self.speechMode.localeIdentifier)
+                }
             } catch {
                 self.isRunning = false
                 self.taskStatus = "error"
-                self.sonuReply = "त्रुटि: \(error.localizedDescription)"
+                self.sonuReply = "Error: \(error.localizedDescription)"
             }
         }
     }
 
     private func runOnDeviceWDA(goal: String) async {
-        sonuReply = "Skydive शुरू हो रहा है..."
+        sonuReply = "Starting Skydive..."
         onDeviceTask = Task {
             var history: [String] = []
             do {
@@ -224,25 +241,25 @@ final class SonuViewModel: ObservableObject {
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
                         detail = "Waited"
                     default:
-                        let reply = (plan.replyHindi?.isEmpty == false) ? plan.replyHindi! : "काम पूरा हो गया!"
+                        let reply = (plan.reply?.isEmpty == false) ? plan.reply! : "Done!"
                         self.steps.append(AgentStep(step: stepNum, app: screen.appName, action: "done", thought: nil, detail: "Completed", replyHindi: reply))
                         self.sonuReply = reply
                         self.taskStatus = "completed"
                         self.isRunning = false
-                        if self.speakReplies { self.speech.speakHindi(reply) }
+                        if self.speakReplies { self.speech.speakEnglish(reply, localeId: self.speechMode.localeIdentifier) }
                         return
                     }
 
-                    self.steps.append(AgentStep(step: stepNum, app: screen.appName, action: action, thought: nil, detail: detail, replyHindi: plan.replyHindi))
+                    self.steps.append(AgentStep(step: stepNum, app: screen.appName, action: action, thought: nil, detail: detail, replyHindi: plan.reply))
                     try? await Task.sleep(nanoseconds: 800_000_000)
                 }
                 self.isRunning = false
                 self.taskStatus = "completed"
-                self.sonuReply = "तय स्टेप्स पूरे हो गए।"
+                self.sonuReply = "Finished step limit."
             } catch {
                 self.isRunning = false
                 self.taskStatus = "error"
-                self.sonuReply = "WDA/मॉडल त्रुटि: \(error.localizedDescription)"
+                self.sonuReply = "WDA/Model error: \(error.localizedDescription)"
             }
         }
     }
@@ -255,7 +272,7 @@ final class SonuViewModel: ObservableObject {
     }
 
     private func runOnPCServer(command: String) async {
-        sonuReply = "PC सर्वर पर भेज रहा हूँ..."
+        sonuReply = "Sending to PC server..."
         do {
             let started = try await client.sendCommand(baseURL: serverURL, command: command)
             currentTaskId = started.taskId
@@ -263,7 +280,7 @@ final class SonuViewModel: ObservableObject {
         } catch {
             isRunning = false
             taskStatus = "error"
-            sonuReply = "PC सर्वर से कनेक्ट नहीं हो पाया।"
+            sonuReply = "Cannot reach PC server."
             statusMessage = error.localizedDescription
         }
     }
@@ -272,10 +289,10 @@ final class SonuViewModel: ObservableObject {
         pollTask?.cancel()
         isRunning = true
         taskStatus = "transcribing"
-        sonuReply = "आपकी आवाज़ समझ रहा हूँ..."
+        sonuReply = "Transcribing audio on PC..."
 
         do {
-            let started = try await client.sendVoice(baseURL: serverURL, audioFileURL: audioURL, language: "hi")
+            let started = try await client.sendVoice(baseURL: serverURL, audioFileURL: audioURL, language: "en")
             if !started.transcript.isEmpty {
                 commandInput = started.transcript
                 activeGoal = started.transcript
@@ -283,9 +300,9 @@ final class SonuViewModel: ObservableObject {
             if started.taskId.isEmpty {
                 isRunning = false
                 taskStatus = "error"
-                let msg = started.replyHindi ?? "आवाज़ समझ नहीं आई।"
+                let msg = started.replyHindi ?? "Could not understand audio."
                 sonuReply = msg
-                if speakReplies { speech.speakHindi(msg) }
+                if speakReplies { speech.speakEnglish(msg, localeId: speechMode.localeIdentifier) }
                 return
             }
             currentTaskId = started.taskId
@@ -293,7 +310,7 @@ final class SonuViewModel: ObservableObject {
         } catch {
             isRunning = false
             taskStatus = "error"
-            sonuReply = "ऑडियो भेजने में दिक्कत आई।"
+            sonuReply = "Audio upload error."
             statusMessage = error.localizedDescription
         }
     }
@@ -310,12 +327,12 @@ final class SonuViewModel: ObservableObject {
             } else {
                 isRunning = false
                 taskStatus = "stopped"
-                sonuReply = "ठीक है, मैंने रद्द कर दिया।"
-                if speakReplies { speech.speakHindi(sonuReply) }
+                sonuReply = "Cancelled."
+                if speakReplies { speech.speakEnglish(sonuReply, localeId: speechMode.localeIdentifier) }
             }
         } catch {
             isRunning = false
-            sonuReply = "कन्फर्मेशन भेजने में त्रुटि।"
+            sonuReply = "Confirmation error."
         }
     }
 
@@ -327,7 +344,7 @@ final class SonuViewModel: ObservableObject {
         isRunning = false
         waitingConfirmation = false
         taskStatus = "stopped"
-        sonuReply = "ठीक है, मैं रुक गया हूँ।"
+        sonuReply = "Stopped."
         if brainMode == .pcServer {
             try? await client.stopAgent(baseURL: serverURL)
         }
@@ -349,14 +366,14 @@ final class SonuViewModel: ObservableObject {
                     if state.status == "waiting_confirmation" {
                         self.isRunning = false
                         self.waitingConfirmation = true
-                        if self.speakReplies { self.speech.speakHindi(self.sonuReply) }
+                        if self.speakReplies { self.speech.speakEnglish(self.sonuReply, localeId: self.speechMode.localeIdentifier) }
                         return
                     }
 
                     if state.status != "running" {
                         self.isRunning = false
                         self.waitingConfirmation = false
-                        if self.speakReplies { self.speech.speakHindi(self.sonuReply) }
+                        if self.speakReplies { self.speech.speakEnglish(self.sonuReply, localeId: self.speechMode.localeIdentifier) }
                         return
                     }
                 } catch {
