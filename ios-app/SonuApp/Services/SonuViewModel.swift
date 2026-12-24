@@ -112,7 +112,9 @@ final class SonuViewModel: ObservableObject {
     func toggleLiveMode() async {
         isLiveMode.toggle()
         if isLiveMode {
-            if !speech.isListening {
+            if speech.isListening {
+                speech.enableContinuousMode()
+            } else {
                 await beginListeningLoop()
             }
         } else {
@@ -149,7 +151,7 @@ final class SonuViewModel: ObservableObject {
     }
 
     private func beginListeningLoop() async {
-        await speech.startListening(mode: speechMode) { [weak self] transcript in
+        await speech.startListening(mode: speechMode, continuous: isLiveMode) { [weak self] transcript in
             guard let self else { return }
             self.commandInput = transcript
             await self.runCommand(transcript)
@@ -200,13 +202,13 @@ final class SonuViewModel: ObservableObject {
 
     private func speakAndMaybeResume(_ reply: String, openedExternalApp: Bool = false) {
         guard speakReplies else {
-            if isLiveMode && !openedExternalApp {
+            if isLiveMode {
                 Task { await beginListeningLoop() }
             }
             return
         }
         speech.speakEnglish(reply, localeId: speechMode.localeIdentifier) { [weak self] in
-            guard let self, self.isLiveMode, !openedExternalApp else { return }
+            guard let self, self.isLiveMode else { return }
             await self.beginListeningLoop()
         }
     }

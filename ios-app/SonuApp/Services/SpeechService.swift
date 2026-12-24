@@ -22,6 +22,7 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
     private var onFinishedSpeakingCallback: (@MainActor () async -> Void)?
     private var isFinishing = false
     private var activeMode: SpeechInputMode = .englishUS
+    private var isContinuousMode = false
 
     private var audioRecorder: AVAudioRecorder?
     private var recordedFileURL: URL?
@@ -49,12 +50,10 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
         guard !audioSessionConfigured else { return }
         do {
             let session = AVAudioSession.sharedInstance()
-            // .voiceChat enables Apple's hardware Acoustic Echo Cancellation (AEC),
-            // and .defaultToSpeaker routes TTS + audio cleanly to the loudspeaker.
             try session.setCategory(
                 .playAndRecord,
                 mode: .voiceChat,
-                options: [.defaultToSpeaker, .allowBluetooth]
+                options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]
             )
             try session.setActive(true, options: .notifyOthersOnDeactivation)
             audioSessionConfigured = true
@@ -87,6 +86,7 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
 
     func startListening(
         mode: SpeechInputMode,
+        continuous: Bool = false,
         onAutoFinish: @escaping @MainActor (String) async -> Void
     ) async {
         let wasSpeaking = synthesizer.isSpeaking
@@ -101,6 +101,7 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
         isFinishing = false
         audioLevel = 0
         activeMode = mode
+        isContinuousMode = continuous
         onAutoFinishCallback = onAutoFinish
 
         isListening = true
@@ -121,7 +122,14 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
         }
     }
 
-    func finishListening(mode: SpeechInputMode) async -> (transcript: String, audioURL: URL?) {
+    func enableContinuousMode() {
+        isContinuousMode = true
+    }
+
+    func finishListening(mode: SpeechInputMode, keepContinuous: Bool = false) async -> (transcript: String, audioURL: URL?) {
+        if !keepContinuous {
+            isContinuousMode = false
+        }
         guard !isFinishing else {
             return (liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines), nil)
         }
@@ -169,7 +177,6 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
             return
         }
 
-        // Pause recognition while Sonu talks so it never transcribes itself
         if isListening {
             cleanupAppleSpeechEngine()
             isListening = false
@@ -207,7 +214,6 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
             let cb = self.onFinishedSpeakingCallback
             self.onFinishedSpeakingCallback = nil
             if let cb {
-                // Brief flush delay so speaker tail doesn't trigger STT
                 try? await Task.sleep(nanoseconds: 180_000_000)
                 await cb()
             }
@@ -270,7 +276,8 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
             return
         }
 
-        resetSilenceTimer(seconds: 8.0, onlyIfHasText: false)
+        // Refresh recognition every 12s if idle in continuous mode (Apple caps tasks at ~60s)
+        resetSilenceTimer(seconds: isContinuousMode ? 12.0 : 8.0, onlyIfHasText: false)
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor [weak self] in
@@ -287,9 +294,17 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
                 }
                 if let error {
                     if self.isListening && !self.isFinishing {
-                        self.lastError = "Speech error: \(error.localizedDescription)"
                         self.cleanupAppleSpeechEngine()
-                        self.isListening = false
+                        if self.isContinuousMode, let cb = self.onAutoFinishCallback {
+                            // Silently cycle recognition on Apple's "no speech detected" timeout in Live Mode
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            if self.isContinuousMode && !self.isSpeaking {
+                                await self.startListening(mode: self.activeMode, continuous: true, onAutoFinish: cb)
+                            }
+                        } else {
+                            self.lastError = "Speech error: \(error.localizedDescription)"
+                            self.isListening = false
+                        }
                     }
                     self.gotFinalResult = true
                 }
@@ -304,9 +319,13 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
             guard let self, !Task.isCancelled, self.isListening, !self.isFinishing else { return }
             let hasText = !self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if onlyIfHasText && !hasText { return }
-            let res = await self.finishListening(mode: self.activeMode)
+
+            let res = await self.finishListening(mode: self.activeMode, keepContinuous: self.isContinuousMode)
             if !res.transcript.isEmpty {
                 await self.onAutoFinishCallback?(res.transcript)
+            } else if self.isContinuousMode, let cb = self.onAutoFinishCallback {
+                // Keep listening seamlessly in hands-free Live Mode
+                await self.startListening(mode: self.activeMode, continuous: true, onAutoFinish: cb)
             }
         }
     }

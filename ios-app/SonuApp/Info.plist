@@ -41,7 +41,11 @@
 	<key>NSContactsUsageDescription</key>
 	<string>Sonu checks Contacts only when you ask to call or WhatsApp someone by name.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Sonu uses the microphone to listen to your Hindi and English voice commands.</string>
+	<string>Sonu uses the microphone to listen to your voice commands, including hands-free Live Mode.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Sonu uses speech recognition to understand your Hindi and Hinglish commands.</string>
 	<key>NSLocalNetworkUsageDescription</key>
