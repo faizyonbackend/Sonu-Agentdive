@@ -10,4 +10,5 @@ ios-app/Sonu.xcodeproj/
 ios-app/build/
 *.ipa
 *.xcarchive
+dist/
 .DS_Store

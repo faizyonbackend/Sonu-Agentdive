@@ -1,4 +1,4 @@
-name: Build Sonu Unsigned IPA
+name: Build Sonu & WDA Unsigned IPAs
 
 concurrency:
   group: build-ios
@@ -6,12 +6,6 @@ concurrency:
 
 on:
   workflow_dispatch:
-    inputs:
-      build_wda:
-        description: "Also build optional WebDriverAgentRunner IPA"
-        required: false
-        default: false
-        type: boolean
   push:
     branches: [main]
     paths:
@@ -71,27 +65,14 @@ jobs:
           path: Sonu-unsigned.ipa
 
   build-wda:
-    if: github.event_name == 'workflow_dispatch' && inputs.build_wda == true
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Clone & build WebDriverAgentRunner unsigned IPA
+      - name: Package official Appium WebDriverAgentRunner unsigned IPA
         run: |
-          git clone --depth 1 https://github.com/appium/WebDriverAgent.git wda-src
-          cd wda-src
-          xcodebuild build-for-testing \
-            -project WebDriverAgent.xcodeproj \
-            -scheme WebDriverAgentRunner \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath wda_build \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
-
-          WDA_APP=$(find wda_build -name "WebDriverAgentRunner-Runner.app" -type d | head -n 1)
           mkdir -p wda_out/Payload
-          cp -R "$WDA_APP" wda_out/Payload/
+          curl -sL https://github.com/appium/WebDriverAgent/releases/latest/download/WebDriverAgentRunner-Runner.zip -o wda_runner.zip
+          unzip -q wda_runner.zip -d wda_out/Payload
           cd wda_out
           zip -r "$GITHUB_WORKSPACE/WebDriverAgentRunner-unsigned.ipa" Payload
 
