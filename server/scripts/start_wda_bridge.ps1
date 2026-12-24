@@ -1,22 +1,46 @@
 param(
-    [string]$WdaBundleId = "com.facebook.WebDriverAgentRunner.xctrunner"
+    [string]$WdaBundleId = ""
 )
 
 $ErrorActionPreference = "Stop"
+$ServerDir = Split-Path -Parent $PSScriptRoot
+$Py = Join-Path $ServerDir ".venv\Scripts\python.exe"
+if (-not (Test-Path $Py)) { $Py = "python" }
 
 Write-Host "=== Sonu iOS 26.2 WDA Bridge (Windows) ===" -ForegroundColor Cyan
-Write-Host "Make sure:" -ForegroundColor Yellow
-Write-Host " 1. iPhone 13 is plugged in via USB (or Wi-Fi sync) and unlocked with Developer Mode ON."
-Write-Host " 2. WebDriverAgentRunner.ipa is sideloaded on iPhone 13 and trusted."
-Write-Host " 3. For iOS 17-26.2, run an Admin PowerShell for: python -m pymobiledevice3 remote tunneld"
-Write-Host ""
 
-Write-Host "[1/3] Auto-mounting Developer Disk Image..." -ForegroundColor Cyan
-python -m pymobiledevice3 mounter auto-mount
+# Check USB device
+$devices = & $Py -m pymobiledevice3 usbmux list
+if ($devices.Trim() -eq "[]") {
+    Write-Host "[ERROR] No iPhone detected over USB. Plug in iPhone 13, unlock it, and tap Trust." -ForegroundColor Red
+    exit 1
+}
 
-Write-Host "[2/3] Forwarding iPhone port 8100 -> localhost:8100 (background job)..." -ForegroundColor Cyan
-Start-Process -FilePath "python" -ArgumentList "-m pymobiledevice3 usbmux forward 8100 8100" -WindowStyle Minimized
+# Auto-detect Sideloadly's WebDriverAgentRunner bundle ID if not passed
+if ([string]::IsNullOrWhiteSpace($WdaBundleId)) {
+    Write-Host "[1/4] Detecting WebDriverAgentRunner bundle ID on iPhone..." -ForegroundColor Cyan
+    $appsJson = & $Py -m pymobiledevice3 apps list --type User
+    $apps = $appsJson | ConvertFrom-Json
+    $match = $apps.PSObject.Properties.Name | Where-Object { $_ -match "WebDriverAgentRunner" -or $_ -match "xctrunner" } | Select-Object -First 1
+    if ($match) {
+        $WdaBundleId = $match
+        Write-Host "      Found: $WdaBundleId" -ForegroundColor Green
+    } else {
+        Write-Host "[ERROR] Could not find WebDriverAgentRunner on iPhone. Sideload WebDriverAgentRunner-unsigned.ipa first." -ForegroundColor Red
+        exit 1
+    }
+}
 
-Write-Host "[3/3] Launching WebDriverAgentRunner ($WdaBundleId)..." -ForegroundColor Cyan
-Write-Host "      If your Sideloadly bundle ID is different, pass: -WdaBundleId <your.bundle.id.xctrunner>" -ForegroundColor DarkGray
-python -m pymobiledevice3 developer dvt xcuitest $WdaBundleId
+Write-Host "[2/4] Mounting Developer Disk Image..." -ForegroundColor Cyan
+& $Py -m pymobiledevice3 mounter auto-mount
+
+Write-Host "[3/4] Forwarding port 8100 (0.0.0.0:8100 -> iPhone:8100)..." -ForegroundColor Cyan
+Start-Process -FilePath $Py -ArgumentList "-m pymobiledevice3 usbmux forward --host 0.0.0.0 8100 8100" -WindowStyle Minimized
+
+$lanIp = (Get-NetIPAddress -AddressFamily IPv4 |
+    Where-Object { $_.InterfaceAlias -notmatch "Loopback|vEthernet" -and $_.IPAddress -notlike "169.254.*" } |
+    Select-Object -First 1 -ExpandProperty IPAddress)
+
+Write-Host "[INFO] In Sonu Settings -> WDA URL, use http://127.0.0.1:8100 (or http://${lanIp}:8100)" -ForegroundColor Yellow
+Write-Host "[4/4] Launching $WdaBundleId (keep this window open)..." -ForegroundColor Cyan
+& $Py -m pymobiledevice3 developer dvt xcuitest $WdaBundleId

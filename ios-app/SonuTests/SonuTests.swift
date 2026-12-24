@@ -56,6 +56,10 @@ final class SonuTests: XCTestCase {
         """
         let data = LocalLLMService.extractJSONData(from: raw)
         XCTAssertNotNil(data)
+        let plan = try? JSONDecoder().decode(WDAPlan.self, from: data!)
+        XCTAssertEqual(plan?.action, "tap")
+        XCTAssertEqual(plan?.elementIndex, 2)
+        XCTAssertEqual(plan?.reply, "Tapping it now.")
     }
 
     func testPersistDownloadedFileValidatesAndMovesSynchronously() throws {

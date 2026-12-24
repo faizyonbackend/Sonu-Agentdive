@@ -208,9 +208,10 @@ private final class WDAXMLParser: NSObject, XMLParserDelegate {
             appName = attributeDict["name"] ?? attributeDict["label"] ?? appName
             return
         }
-        guard elements.count < 55 else { return }
+        guard elements.count < 28 else { return }
         guard attributeDict["visible"] != "false" else { return }
         guard interactive.contains(kind) else { return }
+        if kind == "StaticText" && elements.count >= 18 { return }
 
         let x = Int(Double(attributeDict["x"] ?? "0") ?? 0)
         let y = Int(Double(attributeDict["y"] ?? "0") ?? 0)

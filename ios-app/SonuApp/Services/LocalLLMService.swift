@@ -181,26 +181,41 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
 
     func planWDAStep(goal: String, screenSummary: String, history: [String]) async throws -> WDAPlan {
         let llm = try await ensureLoaded()
-        let hist = history.isEmpty ? "(none)" : history.suffix(4).joined(separator: "\n")
+        let hist = history.isEmpty ? "none" : history.suffix(3).joined(separator: "; ")
         let prompt = """
+        Examples:
+        Goal: Open Settings and tap Wi-Fi | Active App: Sonu -> {"action":"open_app","app":"settings","reply":"Opening Settings."}
+        Goal: Open Settings and tap Wi-Fi | Active App: Settings, [4] Cell "Wi-Fi" -> {"action":"tap","element_index":4,"reply":"Tapping Wi-Fi."}
+        Goal: Scroll down -> {"action":"scroll","direction":"down","reply":"Scrolling down."}
+        Goal: Go home -> {"action":"home","reply":"Going to Home screen."}
+
+        Now decide the NEXT single step for:
         Goal: \(goal)
-        Previous steps:
-        \(hist)
-        Current screen:
+        Previous steps: \(hist)
         \(screenSummary)
 
-        Return ONLY valid JSON:
-        {"action":"open_app|tap|type|scroll|home|wait|done","app":"whatsapp|youtube|safari|settings|messages|phone|camera|photos|maps|clock|notes|spotify|instagram","element_index":0,"x":null,"y":null,"text":"text","press_enter":false,"direction":"down|up|left|right","reply":"short reply"}
+        Output ONE JSON object only:
         """
         let raw = try await llm.generate(
             systemPrompt: Self.wdaSystemPrompt,
             userPrompt: prompt,
-            maxNewTokens: 120,
-            temperature: 0.15
+            maxNewTokens: 90,
+            temperature: 0.1
         )
         if let data = Self.extractJSONData(from: raw),
            let plan = try? JSONDecoder().decode(WDAPlan.self, from: data) {
-            return plan
+            let cleanReply = (plan.reply?.lowercased() == "short reply") ? nil : plan.reply
+            return WDAPlan(
+                action: plan.action,
+                app: plan.app,
+                elementIndex: plan.elementIndex,
+                x: plan.x,
+                y: plan.y,
+                text: plan.text,
+                pressEnter: plan.pressEnter,
+                direction: plan.direction,
+                reply: cleanReply
+            )
         }
         return WDAPlan(action: "done", reply: raw.isEmpty ? "Could not parse screen action." : raw)
     }

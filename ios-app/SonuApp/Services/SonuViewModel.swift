@@ -248,10 +248,50 @@ final class SonuViewModel: ObservableObject {
         sonuReply = "Running Skydive..."
         onDeviceTask = Task {
             var history: [String] = []
+            let knownApps = ["whatsapp", "youtube", "safari", "settings", "messages", "phone", "camera", "photos", "maps", "clock", "notes", "spotify", "instagram"]
+            let goalLower = goal.lowercased()
             do {
                 for stepNum in 1...10 {
                     if Task.isCancelled { return }
                     let screen = try await directWDA.getCompactScreen(baseURL: wdaURL)
+
+                    // Fast Step-1 shortcut: if still in Sonu and user named a known app, launch it directly
+                    if stepNum == 1 && screen.appName.lowercased() == "sonu",
+                       let targetApp = knownApps.first(where: { goalLower.contains("open \($0)") || goalLower.contains("launch \($0)") }) {
+                        try await directWDA.launchApp(baseURL: wdaURL, app: targetApp)
+                        let detail = "Opened \(targetApp)"
+                        history.append("Step 1: open_app(\(targetApp))")
+                        self.steps.append(AgentStep(step: 1, app: screen.appName, action: "open_app", thought: nil, detail: detail, replyHindi: nil))
+                        // If goal was only opening the app, finish right away
+                        let leftover = goalLower
+                            .replacingOccurrences(of: "open \(targetApp)", with: "")
+                            .replacingOccurrences(of: "launch \(targetApp)", with: "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if leftover.isEmpty {
+                            let reply = "Opened \(targetApp.capitalized)."
+                            self.sonuReply = reply
+                            self.taskStatus = "completed"
+                            self.isRunning = false
+                            self.speakAndMaybeResume(reply)
+                            return
+                        }
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        continue
+                    }
+
+                    // Fast deterministic scroll check when user already opened the app
+                    if history.count == 1 && (goalLower.hasSuffix("scroll down") || goalLower.hasSuffix("scroll up")) {
+                        let dir = goalLower.hasSuffix("scroll up") ? "up" : "down"
+                        try await directWDA.scroll(baseURL: wdaURL, direction: dir)
+                        let reply = "Scrolled \(dir)."
+                        self.steps.append(AgentStep(step: stepNum, app: screen.appName, action: "scroll", thought: nil, detail: reply, replyHindi: reply))
+                        self.sonuReply = reply
+                        self.taskStatus = "completed"
+                        self.isRunning = false
+                        self.speakAndMaybeResume(reply)
+                        return
+                    }
+
                     let plan = try await localLLM.planWDAStep(goal: goal, screenSummary: screen.summary, history: history)
                     let action = plan.action.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
                     var detail = ""
