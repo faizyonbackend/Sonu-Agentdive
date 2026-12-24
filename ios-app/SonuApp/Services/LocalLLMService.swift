@@ -191,7 +191,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     Output ONLY a single valid JSON object with no markdown fences or extra commentary.
     """
 
-    static func extractJSONData(from text: String) -> Data? {
+    nonisolated static func extractJSONData(from text: String) -> Data? {
         guard let start = text.firstIndex(of: "{"),
               let end = text.lastIndex(of: "}"),
               start <= end else {
