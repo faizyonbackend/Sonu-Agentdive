@@ -8,7 +8,7 @@ options:
 packages:
   LLM:
     url: https://github.com/eastriverlee/LLM.swift.git
-    exact: "1.8.0"
+    exactVersion: "1.8.0"
 
 targets:
   Sonu:
