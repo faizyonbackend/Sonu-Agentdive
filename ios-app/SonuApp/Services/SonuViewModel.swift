@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import UIKit
 
@@ -42,6 +43,7 @@ final class SonuViewModel: ObservableObject {
     private let directWDA = DirectWDAClient()
     private var pollTask: Task<Void, Never>?
     private var onDeviceTask: Task<Void, Never>?
+    private var cancellables = Set<AnyCancellable>()
 
     init() {
         let savedBrain = UserDefaults.standard.string(forKey: "sonu_brain_mode") ?? AgentBrainMode.onDeviceOffline.rawValue
@@ -55,6 +57,13 @@ final class SonuViewModel: ObservableObject {
         } else {
             self.speakReplies = UserDefaults.standard.bool(forKey: "sonu_speak_replies")
         }
+
+        speech.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        localLLM.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     func startup() async {

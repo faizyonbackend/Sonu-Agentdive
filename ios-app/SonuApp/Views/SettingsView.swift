@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var vm: SonuViewModel
+    @ObservedObject var localLLM: LocalLLMService
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -19,25 +20,25 @@ struct SettingsView: View {
                 }
 
                 Section("On-Device Offline Model (iPhone 13 A15)") {
-                    Picker("Model Size", selection: $vm.localLLM.selectedModel) {
+                    Picker("Model Size", selection: $localLLM.selectedModel) {
                         ForEach(LocalModelOption.allCases) { opt in
                             Text(opt.title).tag(opt)
                         }
                     }
-                    .onChange(of: vm.localLLM.selectedModel) { _, _ in
+                    .onChange(of: localLLM.selectedModel) { _, _ in
                         Task { await vm.refreshStatus() }
                     }
 
-                    Text(vm.localLLM.modelStatusText)
+                    Text(localLLM.modelStatusText)
                         .font(.caption)
 
-                    if !vm.localLLM.isModelDownloaded && !vm.localLLM.isDownloading {
-                        Button("Download \(vm.localLLM.selectedModel.title)") {
-                            vm.localLLM.startDownload()
+                    if !localLLM.isModelDownloaded && !localLLM.isDownloading {
+                        Button("Download \(localLLM.selectedModel.title)") {
+                            localLLM.startDownload()
                         }
-                    } else if vm.localLLM.isModelDownloaded {
+                    } else if localLLM.isModelDownloaded {
                         Button("Delete Offline Model", role: .destructive) {
-                            vm.localLLM.deleteModel()
+                            localLLM.deleteModel()
                             Task { await vm.refreshStatus() }
                         }
                     }

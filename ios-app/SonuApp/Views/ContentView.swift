@@ -65,7 +65,7 @@ struct ContentView: View {
                 }
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView(vm: vm)
+                SettingsView(vm: vm, localLLM: vm.localLLM)
             }
             .fileImporter(
                 isPresented: $showGGUFPicker,
