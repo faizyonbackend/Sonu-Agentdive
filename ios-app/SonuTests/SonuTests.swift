@@ -44,7 +44,6 @@ final class SonuTests: XCTestCase {
         XCTAssertEqual(shortcut?.action, "shortcut")
         XCTAssertEqual(shortcut?.target, "Morning Routine")
 
-        // General knowledge / chat falls through to local LLM
         XCTAssertNil(IntentRouter.route(command: "Tell me a short space fact"))
         XCTAssertNil(IntentRouter.route(command: "What is the capital of India?"))
     }
@@ -57,6 +56,30 @@ final class SonuTests: XCTestCase {
         """
         let data = LocalLLMService.extractJSONData(from: raw)
         XCTAssertNotNil(data)
+    }
+
+    func testPersistDownloadedFileValidatesAndMovesSynchronously() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+        let badTemp = tmpDir.appendingPathComponent("bad_temp_\(UUID().uuidString).gguf")
+        let dest = tmpDir.appendingPathComponent("dest_\(UUID().uuidString).gguf")
+        defer {
+            try? FileManager.default.removeItem(at: badTemp)
+            try? FileManager.default.removeItem(at: dest)
+        }
+
+        try Data("<html>not a gguf</html>".utf8).write(to: badTemp)
+        XCTAssertThrowsError(try LocalLLMService.persistDownloadedFile(from: badTemp, to: dest))
+
+        let ciModel = URL(fileURLWithPath: "/tmp/sonu_ci_test.gguf")
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: ciModel.path),
+            "CI test GGUF not present at /tmp/sonu_ci_test.gguf"
+        )
+
+        let goodTemp = tmpDir.appendingPathComponent("good_temp_\(UUID().uuidString).gguf")
+        try FileManager.default.copyItem(at: ciModel, to: goodTemp)
+        try LocalLLMService.persistDownloadedFile(from: goodTemp, to: dest)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dest.path))
     }
 
     func testRealMultiTurnGGUFInferenceOnSimulator() async throws {

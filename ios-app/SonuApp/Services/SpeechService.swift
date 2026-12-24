@@ -15,9 +15,11 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
     private var recognitionTask: SFSpeechRecognitionTask?
     private var gotFinalResult = false
     private var permissionsGranted = false
+    private var audioSessionConfigured = false
     private var cachedRecognizers: [String: SFSpeechRecognizer] = [:]
     private var silenceTimerTask: Task<Void, Never>?
     private var onAutoFinishCallback: (@MainActor (String) async -> Void)?
+    private var onFinishedSpeakingCallback: (@MainActor () async -> Void)?
     private var isFinishing = false
     private var activeMode: SpeechInputMode = .englishUS
 
@@ -36,7 +38,28 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
             cachedRecognizers[localeId] = SFSpeechRecognizer(locale: Locale(identifier: localeId))
         }
         Task {
-            _ = await ensurePermissions()
+            let ok = await ensurePermissions()
+            if ok {
+                configureVoiceChatSessionIfNeeded()
+            }
+        }
+    }
+
+    private func configureVoiceChatSessionIfNeeded() {
+        guard !audioSessionConfigured else { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            // .voiceChat enables Apple's hardware Acoustic Echo Cancellation (AEC),
+            // and .defaultToSpeaker routes TTS + audio cleanly to the loudspeaker.
+            try session.setCategory(
+                .playAndRecord,
+                mode: .voiceChat,
+                options: [.defaultToSpeaker, .allowBluetooth]
+            )
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+            audioSessionConfigured = true
+        } catch {
+            lastError = "Audio session error: \(error.localizedDescription)"
         }
     }
 
@@ -80,7 +103,6 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
         activeMode = mode
         onAutoFinishCallback = onAutoFinish
 
-        // Reflect listening state immediately so UI never feels unresponsive
         isListening = true
 
         let ok = await ensurePermissions()
@@ -90,19 +112,7 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
             return
         }
 
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(
-                .playAndRecord,
-                mode: .default,
-                options: [.defaultToSpeaker, .allowBluetooth, .duckOthers]
-            )
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-        } catch {
-            isListening = false
-            lastError = "Audio session error: \(error.localizedDescription)"
-            return
-        }
+        configureVoiceChatSessionIfNeeded()
 
         if mode == .pcWhisper {
             startAudioRecording()
@@ -146,18 +156,29 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
         return (finalText, nil)
     }
 
-    func speakEnglish(_ text: String, localeId: String = "en-US") {
+    func speakEnglish(
+        _ text: String,
+        localeId: String = "en-US",
+        onFinished: (@MainActor () async -> Void)? = nil
+    ) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-            try session.setActive(true)
-        } catch {
-            // Best effort
+        guard !clean.isEmpty else {
+            if let onFinished {
+                Task { @MainActor in await onFinished() }
+            }
+            return
         }
 
+        // Pause recognition while Sonu talks so it never transcribes itself
+        if isListening {
+            cleanupAppleSpeechEngine()
+            isListening = false
+            audioLevel = 0
+        }
+
+        configureVoiceChatSessionIfNeeded()
+
+        onFinishedSpeakingCallback = onFinished
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -171,6 +192,7 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
     }
 
     func stopSpeaking() {
+        onFinishedSpeakingCallback = nil
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -180,11 +202,23 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
     // MARK: - AVSpeechSynthesizerDelegate
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.isSpeaking = false }
+        Task { @MainActor in
+            self.isSpeaking = false
+            let cb = self.onFinishedSpeakingCallback
+            self.onFinishedSpeakingCallback = nil
+            if let cb {
+                // Brief flush delay so speaker tail doesn't trigger STT
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                await cb()
+            }
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.isSpeaking = false }
+        Task { @MainActor in
+            self.isSpeaking = false
+            self.onFinishedSpeakingCallback = nil
+        }
     }
 
     // MARK: - Private Speech Helpers
@@ -236,8 +270,7 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
             return
         }
 
-        // Safety idle timeout if user doesn't speak at all
-        resetSilenceTimer(seconds: 7.0, onlyIfHasText: false)
+        resetSilenceTimer(seconds: 8.0, onlyIfHasText: false)
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor [weak self] in
@@ -246,8 +279,7 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
                     let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !text.isEmpty && text != self.liveTranscript {
                         self.liveTranscript = text
-                        // Auto-send 1.3s after user stops talking
-                        self.resetSilenceTimer(seconds: 1.3, onlyIfHasText: true)
+                        self.resetSilenceTimer(seconds: 1.15, onlyIfHasText: true)
                     }
                     if result.isFinal {
                         self.gotFinalResult = true
@@ -302,7 +334,7 @@ final class SpeechService: NSObject, ObservableObject, AVSpeechSynthesizerDelega
             sum += s * s
         }
         let rms = sqrt(sum / Float(frameLength))
-        return min(1.0, rms * 12.0)
+        return min(1.0, rms * 14.0)
     }
 
     private func startAudioRecording() {

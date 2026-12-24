@@ -22,12 +22,13 @@ final class SonuViewModel: ObservableObject {
     @Published var speakReplies: Bool {
         didSet { UserDefaults.standard.set(speakReplies, forKey: "sonu_speak_replies") }
     }
+    @Published var isLiveMode = false
 
     @Published var commandInput = ""
     @Published var activeGoal = ""
     @Published var taskStatus = "idle"
     @Published var steps: [AgentStep] = []
-    @Published var sonuReply = "Hi! I'm Sonu, your offline iPhone agent. Tap Speak or type a command."
+    @Published var sonuReply = "Tap the orb to talk, or turn on Live Mode for hands-free Skydive control."
     @Published var currentTaskId: String?
     @Published var isRunning = false
     @Published var waitingConfirmation = false
@@ -82,7 +83,7 @@ final class SonuViewModel: ObservableObject {
             wdaConnected = true
             statusMessage = localLLM.isModelDownloaded
                 ? "Offline AI + Phone Actions Ready"
-                : "Phone Actions Ready (Download \(localLLM.selectedModel.sizeLabel) model for AI Chat)"
+                : "Phone Actions Ready (Download \(localLLM.selectedModel.sizeLabel) AI)"
 
         case .onDeviceWDA:
             let wdaOK = await directWDA.checkReachable(baseURL: wdaURL)
@@ -108,6 +109,53 @@ final class SonuViewModel: ObservableObject {
         }
     }
 
+    func toggleLiveMode() async {
+        isLiveMode.toggle()
+        if isLiveMode {
+            if !speech.isListening {
+                await beginListeningLoop()
+            }
+        } else {
+            await stopNow()
+        }
+    }
+
+    /// Tapping the center orb either interrupts active speaking/running and listens immediately,
+    /// or finishes the current utterance and sends it.
+    func onOrbTapped() async {
+        if speech.isListening {
+            let result = await speech.finishListening(mode: speechMode)
+            if speechMode == .pcWhisper && brainMode == .pcServer, let audioURL = result.audioURL {
+                await sendAudioToPC(audioURL: audioURL)
+            } else if !result.transcript.isEmpty {
+                commandInput = result.transcript
+                await runCommand(result.transcript)
+            } else if !speech.lastError.isEmpty {
+                sonuReply = speech.lastError
+            } else {
+                sonuReply = "Didn't catch that — tap the orb and speak."
+            }
+        } else {
+            // Instant barge-in: stop speaking / running task and listen right away
+            if isRunning || speech.isSpeaking {
+                pollTask?.cancel()
+                onDeviceTask?.cancel()
+                await localLLM.cancelActiveGeneration()
+                speech.stopSpeaking()
+                isRunning = false
+            }
+            await beginListeningLoop()
+        }
+    }
+
+    private func beginListeningLoop() async {
+        await speech.startListening(mode: speechMode) { [weak self] transcript in
+            guard let self else { return }
+            self.commandInput = transcript
+            await self.runCommand(transcript)
+        }
+    }
+
     func handlePickedScreenshot(_ image: UIImage) async {
         sonuReply = "Reading screenshot offline..."
         do {
@@ -123,28 +171,6 @@ final class SonuViewModel: ObservableObject {
             }
         } catch {
             sonuReply = "OCR error: \(error.localizedDescription)"
-        }
-    }
-
-    func toggleVoice() async {
-        if speech.isListening {
-            let result = await speech.finishListening(mode: speechMode)
-            if speechMode == .pcWhisper && brainMode == .pcServer, let audioURL = result.audioURL {
-                await sendAudioToPC(audioURL: audioURL)
-            } else if !result.transcript.isEmpty {
-                commandInput = result.transcript
-                await runCommand(result.transcript)
-            } else if !speech.lastError.isEmpty {
-                sonuReply = speech.lastError
-            } else {
-                sonuReply = "Didn't catch that — tap Speak and talk right away."
-            }
-        } else {
-            await speech.startListening(mode: speechMode) { [weak self] transcript in
-                guard let self else { return }
-                self.commandInput = transcript
-                await self.runCommand(transcript)
-            }
         }
     }
 
@@ -172,14 +198,28 @@ final class SonuViewModel: ObservableObject {
         }
     }
 
+    private func speakAndMaybeResume(_ reply: String, openedExternalApp: Bool = false) {
+        guard speakReplies else {
+            if isLiveMode && !openedExternalApp {
+                Task { await beginListeningLoop() }
+            }
+            return
+        }
+        speech.speakEnglish(reply, localeId: speechMode.localeIdentifier) { [weak self] in
+            guard let self, self.isLiveMode, !openedExternalApp else { return }
+            await self.beginListeningLoop()
+        }
+    }
+
     private func runOnDeviceOffline(command: String) async {
-        sonuReply = "Working on it..."
+        sonuReply = "Thinking..."
         onDeviceTask = Task {
             do {
                 let plan = try await localLLM.planOfflineAction(command: command, ocrText: pendingOCRText)
                 pendingOCRText = ""
                 let detail = await OfflineActionExecutor.execute(plan)
                 let reply = plan.reply ?? detail
+                let openedExternal = detail.hasPrefix("Executed ") || detail.hasPrefix("Opened ")
                 self.steps = [
                     AgentStep(
                         step: 1,
@@ -193,9 +233,7 @@ final class SonuViewModel: ObservableObject {
                 self.sonuReply = reply
                 self.taskStatus = "completed"
                 self.isRunning = false
-                if self.speakReplies {
-                    self.speech.speakEnglish(reply, localeId: self.speechMode.localeIdentifier)
-                }
+                self.speakAndMaybeResume(reply, openedExternalApp: openedExternal)
             } catch {
                 self.isRunning = false
                 self.taskStatus = "error"
@@ -205,7 +243,7 @@ final class SonuViewModel: ObservableObject {
     }
 
     private func runOnDeviceWDA(goal: String) async {
-        sonuReply = "Starting Skydive..."
+        sonuReply = "Running Skydive..."
         onDeviceTask = Task {
             var history: [String] = []
             do {
@@ -255,7 +293,7 @@ final class SonuViewModel: ObservableObject {
                         self.sonuReply = reply
                         self.taskStatus = "completed"
                         self.isRunning = false
-                        if self.speakReplies { self.speech.speakEnglish(reply, localeId: self.speechMode.localeIdentifier) }
+                        self.speakAndMaybeResume(reply)
                         return
                     }
 
@@ -311,7 +349,7 @@ final class SonuViewModel: ObservableObject {
                 taskStatus = "error"
                 let msg = started.replyHindi ?? "Could not understand audio."
                 sonuReply = msg
-                if speakReplies { speech.speakEnglish(msg, localeId: speechMode.localeIdentifier) }
+                speakAndMaybeResume(msg)
                 return
             }
             currentTaskId = started.taskId
@@ -337,7 +375,7 @@ final class SonuViewModel: ObservableObject {
                 isRunning = false
                 taskStatus = "stopped"
                 sonuReply = "Cancelled."
-                if speakReplies { speech.speakEnglish(sonuReply, localeId: speechMode.localeIdentifier) }
+                speakAndMaybeResume(sonuReply)
             }
         } catch {
             isRunning = false
@@ -349,6 +387,9 @@ final class SonuViewModel: ObservableObject {
         pollTask?.cancel()
         onDeviceTask?.cancel()
         await localLLM.cancelActiveGeneration()
+        if speech.isListening {
+            _ = await speech.finishListening(mode: speechMode)
+        }
         speech.stopSpeaking()
         isRunning = false
         waitingConfirmation = false
@@ -375,14 +416,14 @@ final class SonuViewModel: ObservableObject {
                     if state.status == "waiting_confirmation" {
                         self.isRunning = false
                         self.waitingConfirmation = true
-                        if self.speakReplies { self.speech.speakEnglish(self.sonuReply, localeId: self.speechMode.localeIdentifier) }
+                        self.speakAndMaybeResume(self.sonuReply)
                         return
                     }
 
                     if state.status != "running" {
                         self.isRunning = false
                         self.waitingConfirmation = false
-                        if self.speakReplies { self.speech.speakEnglish(self.sonuReply, localeId: self.speechMode.localeIdentifier) }
+                        self.speakAndMaybeResume(self.sonuReply)
                         return
                     }
                 } catch {

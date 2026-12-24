@@ -19,7 +19,7 @@ struct ContentView: View {
         NavigationStack {
             ZStack {
                 LinearGradient(
-                    colors: [Color(red: 0.06, green: 0.07, blue: 0.12), Color(red: 0.10, green: 0.12, blue: 0.22)],
+                    colors: [Color(red: 0.04, green: 0.05, blue: 0.10), Color(red: 0.08, green: 0.10, blue: 0.20)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -32,21 +32,23 @@ struct ContentView: View {
                         offlineModelSetupCard
                     }
 
+                    skydiveOrbSection
+
                     replyCard
 
                     if vm.waitingConfirmation {
                         confirmationBanner
                     }
 
-                    stepLogList
+                    if !vm.steps.isEmpty {
+                        stepLogList
+                    }
+
+                    Spacer(minLength: 0)
 
                     quickCommandChips
 
-                    speechLanguageSwitcher
-
                     inputBar
-
-                    micOrbButton
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -55,6 +57,24 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        Task { await vm.toggleLiveMode() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(vm.isLiveMode ? Color.green : Color.gray)
+                                .frame(width: 8, height: 8)
+                            Text(vm.isLiveMode ? "Live ON" : "Live OFF")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.white.opacity(0.12), in: Capsule())
+                    }
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showSettings = true
@@ -96,14 +116,93 @@ struct ContentView: View {
         }
     }
 
+    private var skydiveOrbSection: some View {
+        VStack(spacing: 10) {
+            Button {
+                Task { await vm.onOrbTapped() }
+            } label: {
+                ZStack {
+                    // Outer reactive glow ring
+                    Circle()
+                        .stroke(
+                            AngularGradient(
+                                colors: orbColors,
+                                center: .center
+                            ),
+                            lineWidth: vm.speech.isListening ? 6 : 3
+                        )
+                        .frame(width: 126, height: 126)
+                        .scaleEffect(1.0 + CGFloat(vm.speech.audioLevel) * 0.25)
+                        .opacity(0.85)
+                        .animation(.easeOut(duration: 0.12), value: vm.speech.audioLevel)
+
+                    // Inner glowing orb
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: orbColors,
+                                center: .center,
+                                startRadius: 8,
+                                endRadius: 60
+                            )
+                        )
+                        .frame(width: 104, height: 104)
+                        .shadow(color: orbGlowColor.opacity(0.65), radius: vm.speech.isListening ? 24 : 12)
+
+                    Image(systemName: orbIconName)
+                        .font(.system(size: 34, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Text(orbStateLabel)
+                .font(.caption.bold())
+                .foregroundStyle(orbGlowColor)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var orbColors: [Color] {
+        if vm.speech.isListening {
+            return [.green, .cyan, .teal, .green]
+        } else if vm.isRunning {
+            return [.orange, .yellow, .cyan, .orange]
+        } else if vm.speech.isSpeaking {
+            return [.purple, .indigo, .cyan, .purple]
+        }
+        return [.cyan, .blue, .indigo, .cyan]
+    }
+
+    private var orbGlowColor: Color {
+        if vm.speech.isListening { return .green }
+        if vm.isRunning { return .orange }
+        if vm.speech.isSpeaking { return .purple }
+        return .cyan
+    }
+
+    private var orbIconName: String {
+        if vm.speech.isListening { return "waveform" }
+        if vm.isRunning { return "sparkles" }
+        if vm.speech.isSpeaking { return "speaker.wave.2.fill" }
+        return "mic.fill"
+    }
+
+    private var orbStateLabel: String {
+        if vm.speech.isListening { return "Listening... (tap orb to send)" }
+        if vm.isRunning { return "Executing..." }
+        if vm.speech.isSpeaking { return "Speaking... (tap orb to interrupt)" }
+        return vm.isLiveMode ? "Live Hands-Free Active" : "Tap Orb to Speak"
+    }
+
     private var offlineModelSetupCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Offline AI Setup (One-Time)")
-                .font(.subheadline.bold())
+                .font(.caption.bold())
                 .foregroundStyle(.cyan)
 
             Text(vm.localLLM.modelStatusText)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.white.opacity(0.85))
 
             if vm.localLLM.isDownloading {
@@ -112,7 +211,7 @@ struct ContentView: View {
                 Button("Cancel Download") {
                     vm.localLLM.cancelDownload()
                 }
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.red)
             } else {
                 HStack(spacing: 10) {
@@ -141,7 +240,7 @@ struct ContentView: View {
         HStack(spacing: 10) {
             Circle()
                 .fill(vm.serverConnected && vm.wdaConnected ? Color.green : Color.orange)
-                .frame(width: 10, height: 10)
+                .frame(width: 9, height: 9)
 
             Text(vm.statusMessage)
                 .font(.caption)
@@ -164,22 +263,24 @@ struct ContentView: View {
     }
 
     private var replyCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Sonu • \(vm.brainMode.title)")
-                    .font(.caption.bold())
+                    .font(.caption2.bold())
                     .foregroundStyle(.cyan)
                     .lineLimit(1)
                 Spacer()
-                if vm.isRunning {
-                    ProgressView()
-                        .tint(.cyan)
-                        .scaleEffect(0.8)
+                if vm.isRunning || vm.speech.isSpeaking {
+                    Button("Stop") {
+                        Task { await vm.stopNow() }
+                    }
+                    .font(.caption2.bold())
+                    .foregroundStyle(.red)
                 }
             }
 
             if vm.speech.isListening {
-                Text(vm.speech.liveTranscript.isEmpty ? "Listening... speak now (auto-sends on pause)" : vm.speech.liveTranscript)
+                Text(vm.speech.liveTranscript.isEmpty ? "Speak now..." : vm.speech.liveTranscript)
                     .font(.body)
                     .foregroundStyle(.yellow)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -218,15 +319,15 @@ struct ContentView: View {
 
     private var stepLogList: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
+            LazyVStack(alignment: .leading, spacing: 6) {
                 ForEach(vm.steps) { step in
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .top, spacing: 8) {
                         Text("#\(step.step)")
-                            .font(.caption.monospacedDigit().bold())
+                            .font(.caption2.monospacedDigit().bold())
                             .foregroundStyle(.cyan)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(step.action.uppercased()) • \(step.app ?? "")")
-                                .font(.caption.bold())
+                                .font(.caption2.bold())
                                 .foregroundStyle(.white.opacity(0.9))
                             if let detail = step.detail, !detail.isEmpty {
                                 Text(detail)
@@ -236,12 +337,12 @@ struct ContentView: View {
                         }
                         Spacer()
                     }
-                    .padding(10)
+                    .padding(8)
                     .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
                 }
             }
         }
-        .frame(maxHeight: .infinity)
+        .frame(maxHeight: 140)
     }
 
     private var quickCommandChips: some View {
@@ -258,40 +359,6 @@ struct ContentView: View {
                     .background(.cyan.opacity(0.18), in: Capsule())
                     .foregroundStyle(.white)
                 }
-            }
-        }
-    }
-
-    private var speechLanguageSwitcher: some View {
-        HStack(spacing: 8) {
-            Text("Voice:")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.7))
-
-            Button("English (US)") {
-                vm.speechMode = .englishUS
-            }
-            .font(.caption2.bold())
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(vm.speechMode == .englishUS ? Color.cyan : Color.white.opacity(0.1), in: Capsule())
-            .foregroundStyle(vm.speechMode == .englishUS ? .black : .white)
-
-            Button("English (India)") {
-                vm.speechMode = .englishIN
-            }
-            .font(.caption2.bold())
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(vm.speechMode == .englishIN ? Color.cyan : Color.white.opacity(0.1), in: Capsule())
-            .foregroundStyle(vm.speechMode == .englishIN ? .black : .white)
-
-            Spacer()
-
-            if vm.speech.isListening {
-                ProgressView(value: vm.speech.audioLevel)
-                    .frame(width: 60)
-                    .tint(.green)
             }
         }
     }
@@ -325,45 +392,6 @@ struct ContentView: View {
                     .foregroundStyle(.black)
             }
             .disabled(vm.commandInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-    }
-
-    private var micOrbButton: some View {
-        HStack(spacing: 12) {
-            Button {
-                Task { await vm.toggleVoice() }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: vm.speech.isListening ? "stop.circle.fill" : "mic.fill")
-                        .font(.title2)
-                    Text(vm.speech.isListening ? "Listening... (Tap to Send)" : "Speak to Sonu")
-                        .font(.headline)
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 15)
-                .background(
-                    LinearGradient(
-                        colors: vm.speech.isListening ? [.red, .orange] : [.cyan, .blue],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: 20)
-                )
-            }
-
-            if vm.isRunning || vm.speech.isSpeaking {
-                Button {
-                    Task { await vm.stopNow() }
-                } label: {
-                    Text("Stop")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 15)
-                        .background(.red, in: RoundedRectangle(cornerRadius: 20))
-                }
-            }
         }
     }
 }

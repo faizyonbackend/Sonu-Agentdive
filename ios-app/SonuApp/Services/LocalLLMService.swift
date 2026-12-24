@@ -19,9 +19,14 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
 
     private var engine: SonuLlamaEngine?
     private var downloadTask: URLSessionDownloadTask?
-    private var activeDownloadDest: URL?
+    private let destLock = NSLock()
+    private var _syncDownloadDest: URL?
     private lazy var downloadSession: URLSession = {
-        URLSession(configuration: .default, delegate: self, delegateQueue: .main)
+        let cfg = URLSessionConfiguration.default
+        cfg.waitsForConnectivity = true
+        cfg.timeoutIntervalForRequest = 60
+        cfg.timeoutIntervalForResource = 1800
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }()
 
     var localModelURL: URL {
@@ -74,8 +79,9 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         guard !isDownloading, let url = URL(string: selectedModel.downloadURL) else { return }
         isDownloading = true
         downloadProgress = 0
-        activeDownloadDest = localModelURL
-        modelStatusText = "Downloading \(selectedModel.title)..."
+        let dest = localModelURL
+        destLock.withLock { _syncDownloadDest = dest }
+        modelStatusText = "Connecting to Hugging Face..."
         downloadTask = downloadSession.downloadTask(with: url)
         downloadTask?.resume()
     }
@@ -124,12 +130,10 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     }
 
     func planOfflineAction(command: String, ocrText: String = "") async throws -> OfflinePlan {
-        // 1. Instant deterministic task routing (0ms, works even before model loads)
         if ocrText.isEmpty, let routed = IntentRouter.route(command: command) {
             return routed
         }
 
-        // 2. Fast English on-device Qwen inference
         let llm = try await ensureLoaded()
         if !ocrText.isEmpty {
             let prompt = """
@@ -189,9 +193,19 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         return WDAPlan(action: "done", reply: raw.isEmpty ? "Could not parse screen action." : raw)
     }
 
+    nonisolated static func persistDownloadedFile(from tempLocation: URL, to destination: URL) throws {
+        try SonuLlamaEngine.validateGGUF(at: tempLocation)
+        let dir = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.moveItem(at: tempLocation, to: destination)
+    }
+
     private static let englishChatSystemPrompt = """
     You are Sonu, a fast, helpful personal AI assistant running locally on the user's iPhone 13.
-    Respond directly in clear, concise English (1-3 short sentences). Do not repeat the user's question.
+    Respond directly in clear, concise English (1-2 short sentences). Do not repeat the user's question.
     """
 
     private static let wdaSystemPrompt = """
@@ -216,13 +230,18 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard totalBytesExpectedToWrite > 0 else { return }
-        let ratio = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
-        Task { @MainActor in
-            self.downloadProgress = ratio
-            let mb = totalBytesWritten / (1024 * 1024)
+        let mb = totalBytesWritten / (1024 * 1024)
+        if totalBytesExpectedToWrite > 0 {
+            let ratio = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
             let totalMb = totalBytesExpectedToWrite / (1024 * 1024)
-            self.modelStatusText = "Downloading: \(mb) / \(totalMb) MB"
+            Task { @MainActor in
+                self.downloadProgress = ratio
+                self.modelStatusText = "Downloading: \(mb) / \(totalMb) MB"
+            }
+        } else {
+            Task { @MainActor in
+                self.modelStatusText = "Downloading: \(mb) MB..."
+            }
         }
     }
 
@@ -231,19 +250,31 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        Task { @MainActor in
-            let dest = self.activeDownloadDest ?? self.localModelURL
-            do {
-                try SonuLlamaEngine.validateGGUF(at: location)
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
-                }
-                try FileManager.default.moveItem(at: location, to: dest)
+        // CRITICAL: iOS deletes `location` as soon as this delegate method returns,
+        // so we MUST validate and move the file SYNCHRONOUSLY before dispatching to @MainActor.
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            let code = http.statusCode
+            Task { @MainActor in
+                self.isDownloading = false
+                self.modelStatusText = "Download failed (HTTP \(code)). Try again."
+            }
+            return
+        }
+
+        let fallbackDocs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(LocalModelOption.qwen05B.filename)
+        let dest = destLock.withLock { _syncDownloadDest } ?? fallbackDocs
+
+        do {
+            try Self.persistDownloadedFile(from: location, to: dest)
+            Task { @MainActor in
                 self.isDownloading = false
                 self.downloadProgress = 1.0
                 self.refreshModelPresence()
                 self.preloadIfReady()
-            } catch {
+            }
+        } catch {
+            Task { @MainActor in
                 self.isDownloading = false
                 self.modelStatusText = "Download invalid: \(error.localizedDescription)"
             }
@@ -252,6 +283,10 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
         Task { @MainActor in
             self.isDownloading = false
             self.modelStatusText = "Download error: \(error.localizedDescription)"
