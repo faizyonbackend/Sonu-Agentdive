@@ -112,6 +112,7 @@ jobs:
           mkdir -p wda_out/Payload
           curl -sL https://github.com/appium/WebDriverAgent/releases/latest/download/WebDriverAgentRunner-Runner.zip -o wda_runner.zip
           unzip -q wda_runner.zip -d wda_out/Payload
+          find wda_out -name "*.dSYM" -exec rm -rf {} +
           cd wda_out
           zip -r "$GITHUB_WORKSPACE/WebDriverAgentRunner-unsigned.ipa" Payload
 
