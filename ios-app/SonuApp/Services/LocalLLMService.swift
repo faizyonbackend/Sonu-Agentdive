@@ -1,6 +1,19 @@
 import Foundation
 import SonuLlama
 
+private final class DownloadDestBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var dest: URL?
+
+    func set(_ url: URL) {
+        lock.withLock { dest = url }
+    }
+
+    func get() -> URL? {
+        lock.withLock { dest }
+    }
+}
+
 @MainActor
 final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDelegate {
     @Published var selectedModel: LocalModelOption {
@@ -19,8 +32,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
 
     private var engine: SonuLlamaEngine?
     private var downloadTask: URLSessionDownloadTask?
-    private let destLock = NSLock()
-    private var _syncDownloadDest: URL?
+    private let destBox = DownloadDestBox()
     private lazy var downloadSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.waitsForConnectivity = true
@@ -80,7 +92,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         isDownloading = true
         downloadProgress = 0
         let dest = localModelURL
-        destLock.withLock { _syncDownloadDest = dest }
+        destBox.set(dest)
         modelStatusText = "Connecting to Hugging Face..."
         downloadTask = downloadSession.downloadTask(with: url)
         downloadTask?.resume()
@@ -263,7 +275,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
 
         let fallbackDocs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(LocalModelOption.qwen05B.filename)
-        let dest = destLock.withLock { _syncDownloadDest } ?? fallbackDocs
+        let dest = destBox.get() ?? fallbackDocs
 
         do {
             try Self.persistDownloadedFile(from: location, to: dest)
