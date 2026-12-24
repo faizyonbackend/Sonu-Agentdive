@@ -1,5 +1,9 @@
 name: Build Sonu Unsigned IPA
 
+concurrency:
+  group: build-ios
+  cancel-in-progress: true
+
 on:
   workflow_dispatch:
     inputs:
@@ -22,8 +26,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (prebuilt)
+        run: |
+          if command -v xcodegen >/dev/null 2>&1; then
+            echo "XcodeGen already installed: $(which xcodegen)"
+          else
+            curl -sL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
+            XCODEGEN_DIR=$(dirname "$(dirname "$(find /tmp/xcodegen_pkg -name xcodegen -type f | head -n 1)")")
+            sudo mkdir -p /usr/local/bin /usr/local/share
+            sudo cp -f "$XCODEGEN_DIR/bin/xcodegen" /usr/local/bin/xcodegen
+            sudo chmod +x /usr/local/bin/xcodegen
+            if [ -d "$XCODEGEN_DIR/share/xcodegen" ]; then
+              sudo cp -R "$XCODEGEN_DIR/share/xcodegen" /usr/local/share/xcodegen
+            fi
+          fi
+          xcodegen --version
 
       - name: Generate Sonu Xcode project & build unsigned IPA
         run: |
