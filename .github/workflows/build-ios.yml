@@ -13,7 +13,7 @@ on:
       - ".github/workflows/build-ios.yml"
 
 jobs:
-  test-sonu:
+  test-and-build-sonu:
     runs-on: macos-15-intel
 
     steps:
@@ -40,7 +40,7 @@ jobs:
           curl -sL "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf" -o /tmp/sonu_ci_test.gguf
           ls -lh /tmp/sonu_ci_test.gguf
 
-      - name: Run SonuTests on iOS Simulator (IntentRouter + Real 3-Turn GGUF Inference)
+      - name: Run SonuTests on iOS Simulator
         run: |
           cd ios-app
           xcodegen generate
@@ -54,32 +54,9 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-  build-sonu:
-    needs: test-sonu
-    runs-on: macos-15-intel
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install XcodeGen (prebuilt)
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            curl -sL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
-            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
-            XCODEGEN_DIR=$(dirname "$(dirname "$(find /tmp/xcodegen_pkg -name xcodegen -type f | head -n 1)")")
-            sudo mkdir -p /usr/local/bin /usr/local/share
-            sudo cp -f "$XCODEGEN_DIR/bin/xcodegen" /usr/local/bin/xcodegen
-            sudo chmod +x /usr/local/bin/xcodegen
-            if [ -d "$XCODEGEN_DIR/share/xcodegen" ]; then
-              sudo cp -R "$XCODEGEN_DIR/share/xcodegen" /usr/local/share/xcodegen
-            fi
-          fi
-
-      - name: Generate Sonu Xcode project & build unsigned IPA
+      - name: Build Sonu unsigned IPA (after tests pass)
         run: |
           cd ios-app
-          xcodegen generate
           xcodebuild \
             -project Sonu.xcodeproj \
             -scheme Sonu \
@@ -89,7 +66,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            clean build
+            build
 
           APP_PATH=$(find build -name "Sonu.app" -type d | head -n 1)
           mkdir -p out/Payload
